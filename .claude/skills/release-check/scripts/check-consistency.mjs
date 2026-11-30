@@ -310,6 +310,20 @@ if (existsSync(uipmCli)) {
   else if (!/DESIGN SYSTEM/i.test(py.stdout || '')) fail('ui-ux-pro-max smoke test exited 0 but produced no design-system output');
 }
 
+// ---- 13. every suite is a CI step ---------------------------------------------
+// "Weakening the harness flips a test" binds only for the suites CI runs. A
+// suite is run-tests.mjs or any test-*.mjs in the orchestrator's scripts/; each
+// must appear in tests.yml as its own `run: node <path>` step.
+const suiteFiles = readdirSync(join(PA, 'scripts')).filter((f) => f === 'run-tests.mjs' || /^test-.+\.mjs$/.test(f)).sort();
+if (!suiteFiles.includes('run-tests.mjs')) anchorFail('run-tests.mjs in skills/production-audit/scripts/');
+const workflowSrc = read(join(ROOT, '.github', 'workflows', 'tests.yml'));
+const ciSteps = new Set([...workflowSrc.matchAll(/^\s*run:\s*node\s+(\S+)\s*$/gm)].map((m) => m[1]));
+if (!ciSteps.size) anchorFail('"run: node <script>" steps in .github/workflows/tests.yml');
+for (const f of suiteFiles) {
+  const p = `skills/production-audit/scripts/${f}`;
+  if (!ciSteps.has(p)) fail(`${p} is a suite that .github/workflows/tests.yml does not run — add a "run: node ${p}" step`);
+}
+
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);
 console.log(line);
