@@ -96,6 +96,11 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Evaluated on: `severity laundering: ledger critical, report relabels same id to low`, `legit downgrade: ledger high → report medium WITH recorded calibration passes`, `merged critical: a critical merged into a benign (low) survivor`, `capped at critical: a "capped" finding shipped at critical severity`, `fixtures/fail: the broken worked example is rejected as untrustworthy (exit 1) FAILS`.
 - Not evaluated (found 2026-11-30): the late-arrival rule. No suite sets `added_post_verification: true`, so removing `checkPostVerification` would appear to flip no test.
 
+**A2. A case for the late-arrival rule**
+- When: 2026-11-30, branch `hooks-audit-run`. No gate change.
+- Why: A1 left the rule unevaluated. A removal test run before this entry confirmed the gap: with the call to `checkPostVerification` deleted from a scratch copy of the gate, `run-tests.mjs` ended `155 passed, 0 failed, 155 total` and the three other suites passed unchanged.
+- Expected, stated after the removal test and before any case was written: an exit-code case cannot lock this rule. `checkSeverityVerification` (INVARIANT 2) fails every critical or high whose status is not `verified`, so each input INVARIANT 3 rejects is rejected without it, and the gate exits 1 with or without the call. A failing case that also names the failure text it expects (P09 A3) flips when the call is removed. Its nearest passing case, the same late arrival verified with evidence, passes on both gates.
+
 ### P04. Findings hidden by category; taste diluting the readiness tiers
 
 **A1. Category ownership and the polish cap**
@@ -210,6 +215,11 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Why: until then nothing ran the tests automatically.
 - Observed: `tests.yml` runs four suites and the checker on every push and pull request.
 
+**A3. A case may name the failure it expects**
+- When: 2026-11-30, branch `hooks-audit-run`.
+- Why: the runner compares exit codes. A check whose every rejected input is also rejected by another check can be deleted without changing an exit code, so no case of the existing shape locks it. INVARIANT 3 is one such check (P03 A2).
+- Expected: an optional `failureIncludes` field on a case asserts that the gate exits 1 and prints the given text. No existing case changes and the 155 existing cases still pass.
+
 ### P10. Report prose that disagrees with the gated data
 
 **A1. Report rendered from gated data**
@@ -285,6 +295,11 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Expected (reconstructed): a reasoning-typed critical or high carries a verification note and is labelled in the report.
 - Observed: not recorded for audit runs.
 - Evaluated on: no case is named for the note requirement (found 2026-11-30). ADR 0007 lists no suite under "Enforced by".
+
+**A2. A case for the note requirement**
+- When: 2026-11-30, branch `hooks-audit-run`. No gate change.
+- Why: A1 names no case. A removal test run before this entry confirmed the gap: with the note failure deleted from a scratch copy of `checkSeverityVerification`, `run-tests.mjs` ended `155 passed, 0 failed, 155 total` and the three other suites passed unchanged. Every reasoning-typed critical or high in a suite report carries a note, so nothing exercised the rule.
+- Expected, stated before any case was written: a reasoning-typed high, verified with evidence and carrying an empty note, fails the gate with the note failure as its only failure. The same finding with a note passes. With the note failure removed, the failing case flips on exit code alone.
 
 ## Rejected edits
 
