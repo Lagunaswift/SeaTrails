@@ -100,6 +100,10 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - When: 2026-11-30, branch `hooks-audit-run`. No gate change.
 - Why: A1 left the rule unevaluated. A removal test run before this entry confirmed the gap: with the call to `checkPostVerification` deleted from a scratch copy of the gate, `run-tests.mjs` ended `155 passed, 0 failed, 155 total` and the three other suites passed unchanged.
 - Expected, stated after the removal test and before any case was written: an exit-code case cannot lock this rule. `checkSeverityVerification` (INVARIANT 2) fails every critical or high whose status is not `verified`, so each input INVARIANT 3 rejects is rejected without it, and the gate exits 1 with or without the call. A failing case that also names the failure text it expects (P09 A3) flips when the call is removed. Its nearest passing case, the same late arrival verified with evidence, passes on both gates.
+- Observed: as expected. Written first as an exit-code case, the failing case stayed green on the gate with the call removed (`157 passed, 0 failed, 157 total`), so it locked nothing. With `failureIncludes` naming the INVARIANT 3 failure, that gate ended `158 passed, 1 failed, 159 total` and the one case that flipped was the new failing case. The unchanged gate ended `159 passed, 0 failed, 159 total`. `audit-check.mjs` is byte-identical before and after.
+- Observed, not expected: the flag changes no exit code anywhere in the gate. Its second reader, the reconciliation exemption for a flagged finding absent from the ledger, cannot be reached. The arithmetic fails any reported id the ledger lacks (`reported(1) + merged(0) + dropped(0) != raw(0)`), and with the exemption removed from a scratch copy all four suites stayed green. Not changed here.
+- Evaluated on: `late arrival: a high flagged added_post_verification and left unverified FAILS`, `late arrival: a high flagged added_post_verification and re-verified with evidence PASSES`, each run against the gate and against a scratch copy with the call removed.
+- Model: claude-fable-5-2.
 
 ### P04. Findings hidden by category; taste diluting the readiness tiers
 
@@ -219,6 +223,10 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - When: 2026-11-30, branch `hooks-audit-run`.
 - Why: the runner compares exit codes. A check whose every rejected input is also rejected by another check can be deleted without changing an exit code, so no case of the existing shape locks it. INVARIANT 3 is one such check (P03 A2).
 - Expected: an optional `failureIncludes` field on a case asserts that the gate exits 1 and prints the given text. No existing case changes and the 155 existing cases still pass.
+- Observed: the 155 existing cases are untouched and pass. Two of the four new cases use the field. The suite holds 159.
+- Not evaluated: how many other checks are shadowed or unlocked. No sweep has deleted each check in turn.
+- Evaluated on: the two scratch copies in P03 A2 and P14 A2, where each new failing case flips and no other case moves.
+- Model: claude-fable-5-2.
 
 ### P10. Report prose that disagrees with the gated data
 
@@ -300,6 +308,9 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - When: 2026-11-30, branch `hooks-audit-run`. No gate change.
 - Why: A1 names no case. A removal test run before this entry confirmed the gap: with the note failure deleted from a scratch copy of `checkSeverityVerification`, `run-tests.mjs` ended `155 passed, 0 failed, 155 total` and the three other suites passed unchanged. Every reasoning-typed critical or high in a suite report carries a note, so nothing exercised the rule.
 - Expected, stated before any case was written: a reasoning-typed high, verified with evidence and carrying an empty note, fails the gate with the note failure as its only failure. The same finding with a note passes. With the note failure removed, the failing case flips on exit code alone.
+- Observed: as expected. On the unchanged gate the note failure is the only hard failure the case draws. With it removed the gate exits 0 on that case and the suite ends `158 passed, 1 failed, 159 total`; no other case moves. The passing case passes on both.
+- Evaluated on: `reasoning high: verified with evidence but an empty verification note FAILS`, `reasoning high: verified with evidence and a note tracing the inference PASSES`, each run against the gate and against a scratch copy with the note failure removed.
+- Model: claude-fable-5-2.
 
 ## Rejected edits
 
@@ -316,6 +327,7 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 | Finding fingerprints across runs | none | Routine once anchors exist; deferred | ADR 0018 |
 | Union of independent detection passes | P12 | Seen post hoc on small counts; needs a pre-registered experiment | ADR 0018 |
 | Editing corpus v2 to repair its labels | P12 | Its runs are bound to its hash | Handover follow-up 1 |
+| Removing `checkPostVerification` as redundant with INVARIANT 2 | P03 | It prints the remedy for a late arrival and still holds the rule if INVARIANT 2 is loosened. The task covered the suite only | P03 A2 |
 
 ## Inconsistencies in the record
 
@@ -323,3 +335,4 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - ADR 0015's date reads "Recorded in Git history". Its gate changes are in `86748af`, dated 2026-09-28.
 - ADR 0017's status reads "Accepted on the integration branch". The branch merged to main on 2026-11-09 (`55a40e1`).
 - `CLAUDE.md` "Before you finish" names two of the five commands CI runs, and its "Known traps" block is dated 2026-07-02.
+- The gate's untraceable-finding message says a reported finding absent from the ledger is acceptable when flagged `added_post_verification`. The arithmetic check rejects it either way (P03 A2). No reference says whether a late arrival is appended to the ledger.

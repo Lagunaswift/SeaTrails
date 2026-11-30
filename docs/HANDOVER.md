@@ -6,7 +6,26 @@ Written 2026-07-01 on branch `claude/opus-4.8-documentation-gy6nfh`, after a ful
 
 ## What this repo is
 
-seatrial (repo name SeaTrails): 34 Claude skills, comprising 21 audit lenses, the production-audit orchestrator and 12 craft skills. The zero-dependency gate, renderer and regression suite remain the execution checks. The core suite contains 155 cases, with 20 evidence integration checks, 88 observation checks (89 when a browser library resolves) and 103 corpus/scorer checks.
+seatrial (repo name SeaTrails): 34 Claude skills, comprising 21 audit lenses, the production-audit orchestrator and 12 craft skills. The zero-dependency gate, renderer and regression suite remain the execution checks. The core suite contains 159 cases, with 20 evidence integration checks, 88 observation checks (89 when a browser library resolves) and 103 corpus/scorer checks.
+
+## Two unlocked gate rules (2026-11-30)
+
+**What was found.** Two rules in `audit-check.mjs` had no case behind them. A removal test proved it: with the call to `checkPostVerification` (INVARIANT 3) deleted from a scratch copy of the gate, and separately with the reasoning-note failure deleted from `checkSeverityVerification`, `run-tests.mjs` ended `155 passed, 0 failed` and the three other suites passed unchanged.
+
+**What changed.** Four cases in `run-tests.mjs`, a failing case and its nearest passing case for each rule:
+
+- `late arrival: a high flagged added_post_verification and left unverified FAILS`
+- `late arrival: a high flagged added_post_verification and re-verified with evidence PASSES`
+- `reasoning high: verified with evidence but an empty verification note FAILS`
+- `reasoning high: verified with evidence and a note tracing the inference PASSES`
+
+The runner gained one optional field, `failureIncludes`: the gate must exit 1 and print the given text among its hard failures. The late-arrival case needs it. INVARIANT 2 fails every critical or high that is not verified, so every input INVARIANT 3 rejects is rejected without it, and an exit-code case stayed green with INVARIANT 3 removed. With the field, each new failing case flips when its check is deleted (`158 passed, 1 failed, 159 total` on each mutant). `audit-check.mjs` is byte-identical. No existing case was removed or relaxed. `harness-dev` describes the field.
+
+**What the removal test showed beyond the task.** `added_post_verification` changes no exit code anywhere in the gate. Its first reader, INVARIANT 3, adds a failure line and no rejection. Its second, the reconciliation exemption for a flagged finding absent from the ledger, cannot be reached: the arithmetic fails any reported id the ledger lacks, and removing the exemption left all four suites green. In practice a late arrival has to be appended to the ledger, which no reference says. Neither reader was changed. The maintainer's choice: keep both as they are, or state the append rule in `ledger-and-reconciliation.md` and remove the exemption attack-first.
+
+**Not run.** No sweep has deleted each check in turn. These two were found by reading case names, so other checks may be unlocked or shadowed in the same way.
+
+The attempts, with expected and observed results, are in `docs/decisions/IMPROVEMENT-MEMORY.md` (P03 A2, P09 A3, P14 A2).
 
 ## Observation records update (2026-11-10)
 

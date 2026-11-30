@@ -32,6 +32,8 @@ The harness is the audit's trust anchor: `README.md` publicly claims "Weakening 
 
 Each case is `{ name, expect: 'pass' | 'fail', ledger: [findings...], report: {...} }` (or `rawReport` for malformed-JSON cases). Builders: `finding(overrides)` — a minimal valid finding (SEC-001, code-audit, security, medium, unverified) — and `report(overrides)`; `GOOD_EVIDENCE` is the canonical passing evidence string. The runner writes each case to a temp dir, spawns the real harness (`spawnSync`), and compares exit codes. No mocks: the suite tests the shipped artifact.
 
+A failing case may add `failureIncludes` (a string or an array of strings): the gate must exit 1 and print that text among its hard failures. Use it when another check rejects the same input, because deleting the check you mean to lock then moves no exit code. `checkPostVerification` is the standing example: `checkSeverityVerification` fails every input it fails. To prove a case locks its check, delete the check in a scratch copy of `scripts/` and watch that case flip.
+
 Name cases the house way: `<attack>: <what the bad audit did> FAILS` / `<legitimate thing> PASSES`. The name is documentation — a reader should understand the bypass from the name alone.
 
 ## Slop-pattern changes
