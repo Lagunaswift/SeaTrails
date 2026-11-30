@@ -228,6 +228,11 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Evaluated on: the two scratch copies in P03 A2 and P14 A2, where each new failing case flips and no other case moves.
 - Model: claude-fable-5-2.
 
+**A4. The checker fails a suite that CI does not run**
+- When: 2026-11-30, branch `hooks-audit-run`.
+- Why: A2 holds only for the suites someone remembered to add to `tests.yml`. A fifth suite is about to be added (P15 A1), and a suite outside CI locks nothing.
+- Expected, stated before the rule was written: with `test-hooks.mjs` present and `tests.yml` unchanged, the new checker rule fails and names the file. With the step added, the checker is clean. The four existing suites already satisfy the rule.
+
 ### P10. Report prose that disagrees with the gated data
 
 **A1. Report rendered from gated data**
@@ -311,6 +316,15 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Observed: as expected. On the unchanged gate the note failure is the only hard failure the case draws. With it removed the gate exits 0 on that case and the suite ends `158 passed, 1 failed, 159 total`; no other case moves. The passing case passes on both.
 - Evaluated on: `reasoning high: verified with evidence but an empty verification note FAILS`, `reasoning high: verified with evidence and a note tracing the inference PASSES`, each run against the gate and against a scratch copy with the note failure removed.
 - Model: claude-fable-5-2.
+
+### P15. Limits visible only in the tool call rest on instruction
+
+Some limits leave no trace in the final artefacts: the ledger edited before the gate reads it, a source file changed in report mode, a hand-written `report.md`, a probe run without the operator's decision. The gate judges artefacts and cannot see them. On 2026-11-30 the repository tracked no settings file, hook script or plugin manifest, so each of these limits was held by prose alone.
+
+**A1. A hook entry point, a rule registry and a suite**
+- When: 2026-11-30, branch `hooks-audit-run`. The frame only: no rule, and nothing registered with Claude Code.
+- Why: a limit broken inside a tool call can be refused only at the tool call. Before any rule is written, the layer needs one entry point whose behaviour on bad input is decided and locked, because a guard that passes what it cannot read is worse than no guard: it reads as enforcement.
+- Expected, stated before any file was written: the suite is written first and, with no `hook.mjs`, every check fails because nothing answers a hook call. Once the entry point exists: on `PreToolUse` a deny prints a `permissionDecision: "deny"` object on stdout, the reason on stderr, and exits 2; an ask prints the `"ask"` object and exits 0; no decision prints nothing and exits 0. Unreadable stdin on `PreToolUse` denies. A tool no rule lists gets no decision, whatever rules exist. Unreadable stdin on `Stop` does not block. A rule that throws fails closed: deny on `PreToolUse`, block on `Stop`. A rule cannot return `allow`. With the unreadable-stdin denial removed from a scratch copy, the check named for it flips and no other moves.
 
 ## Rejected edits
 
