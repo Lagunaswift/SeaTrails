@@ -1,5 +1,6 @@
 # The harness's adversarial suite and the repo consistency check, on every push
 # and PR. "Weakening the harness flips a test" is only true if the tests run.
+# The consistency check fails a suite under scripts/ that has no step here.
 name: tests
 on:
   push:
@@ -20,5 +21,7 @@ jobs:
         run: node skills/production-audit/scripts/test-observation.mjs
       - name: Benchmark corpus and scorer (not detector accuracy)
         run: node skills/production-audit/scripts/test-benchmark.mjs
+      - name: Hook entry point (output contract and fail-closed faults; no hook is registered)
+        run: node skills/production-audit/scripts/test-hooks.mjs
       - name: Repo consistency check (registration-point drift)
         run: node .claude/skills/release-check/scripts/check-consistency.mjs
