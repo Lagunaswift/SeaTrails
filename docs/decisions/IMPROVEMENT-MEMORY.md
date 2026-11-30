@@ -1,0 +1,310 @@
+# Improvement memory
+
+For each recurring failure of the harness, this file records what was tried, why, what it was expected to do, what happened and what it was tested on. It is an index over the decision records, the handover history, the commit log and the suites. It makes no decision and changes none. The ADRs stay the record of why. This file is the record of whether it worked.
+
+The shape follows Google's Self-Improvement Memory proposal (November 2026): edits are grouped under the harness problem they address, each carries its rationale, its predicted and observed outcome and the scenario it was evaluated on, later attempts are appended to the same problem, and rejected edits are kept so they are not proposed twice.
+
+## Rules
+
+1. Append. Never edit an earlier attempt. Add a new one under the same problem.
+2. Before changing the harness, read the problem's attempts and the rejected list.
+3. A new attempt states its expected result before the change and its observed result after, with the cases or runs that produced it. "Not recorded" is an allowed value. A guess is not.
+4. Record the model each observation was made on.
+5. An edit that was considered and not made goes under Rejected edits with its reason.
+
+## Provenance
+
+Backfilled on 2026-11-30 from main at `81e5745`, by reading ADRs 0001 to 0018, `docs/HANDOVER.md`, `docs/OPERATORS-GUIDE.md`, the case names in `run-tests.mjs` and the commit log. No suite was run to produce it. Counts are the repository's own stated counts. Lines marked "found 2026-11-30" are observations made during the backfill and are unconfirmed by a run.
+
+Checked against the repository at `81e5745` on 2026-11-30, before this file's first commit. One line was corrected: P01's open note said no script hashes the ledger, and `export-findings.mjs` does, at export. The other "found 2026-11-30" lines and the four inconsistencies below match the repository as searched. The two unlocked rules still need the removal test that the search cannot replace.
+
+## What the record does not hold
+
+1. **Predicted outcomes for ADRs 0001 to 0014.** They are retrospective records written on 2026-07-01 for decisions shipped on 2026-06-13. Their Expected lines below are reconstructed from each Decision section and say so.
+2. **The model.** No attempt names the model whose failure prompted it or the model its result was observed on. The benchmark runs record two model tiers with versions unavailable. A rule written against one model's failure has no recorded evidence that it still earns its place on another.
+3. **An evaluation of the prose.** The suites lock what the gate rejects. Whether a lens instruction changes what an auditing agent does has been measured once, for one protocol difference, on twelve pairs of short modules (P12).
+4. **A record for commit `4bfca83`** (P13).
+5. **Cases for two gate rules** (P03, P14).
+
+## Standing decisions
+
+ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency gate that assumes the auditor will cheat) are the frame every problem below sits in. Neither is an attempt at one failure. Their stated cost: the harness bounds integrity, not insight, and it sees only what reaches the artefacts.
+
+## Problems
+
+### P01. Findings lost between discovery and report
+
+**A1. Append-only ledger and the reconciliation identity**
+- When: shipped 2026-06-13 (`045ec71`); recorded 2026-07-01 (ADR 0003).
+- Why: findings discovered mid-run were summarised away before the report and took criticals with them. The operator guide records a run that compressed about 60 findings to about 45.
+- Expected (reconstructed): every raw finding ends as exactly one of reported, merged or dropped. A finding with no disposition fails the gate.
+- Observed: not recorded for audit runs.
+- Evaluated on: `one-char drop reason on a critical (burying a finding)`, `legit drop: a critical refuted with evidence passes`, `fixtures/pass: the complete worked example gates clean PASSES`.
+
+**A2. One disposition per id, declared counts**
+- When: 2026-09-28 (`86748af`; ADR 0015); on main from 2026-11-09.
+- Why: the gate accepted duplicate dispositions and reports with no reconciliation counts.
+- Expected: each raw id has one disposition and the counts are declared.
+- Observed: the bypasses were reproduced as cases before the gate changed and closed after. Some artefacts accepted by accident now fail with an explanation.
+- Evaluated on: the five `reconciliation:` cases, among them `reconciliation: duplicate report id cannot disappear into a Set FAILS` and `reconciliation: duplicate raw id with a fabricated merge to balance counts FAILS`.
+
+**Open (found 2026-11-30).** Nothing anchors the ledger before the gate reads it. One script hashes it: `export-findings.mjs` seals `ledger_sha256` into its bundle, after the gate has passed. No script checks that an append left earlier lines intact. A line removed before gating lowers `raw` and leaves the identity balanced. The suite cannot express this attack, because it judges final artefacts.
+
+### P02. Verified without reading
+
+**A1. Evidence standard for "verified"**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0005).
+- Why: marking a finding verified costs one token and proves nothing.
+- Expected (reconstructed): a verified finding quotes code (12 characters or more, with a `file:line` or a backtick span) and, with `--repo`, cites a file and line that exist.
+- Stated cost: a determined liar can still supply plausible fake quotes.
+- Observed: not recorded for audit runs.
+- Evaluated on: `junk evidence: critical verified with evidence "x"`, `verified medium with empty evidence (verified means code was read, at any tier)`.
+
+**A2. Evidence contained in the repository**
+- When: 2026-09-28 (`86748af`; ADR 0015).
+- Why: an invalid `--repo` skipped the checks, traversal and symlinks escaped the repository, and secondary and refutation citations were ignored.
+- Expected: every citation resolves inside the repository or the gate fails closed.
+- Observed: each bypass reproduced before the change, closed after.
+- Evaluated on: the `evidence:` cases, among them `evidence: symlink escape outside the repo FAILS` and `evidence: secondary citations are checked too FAILS`.
+
+**A3. Captured delivery and bound review**
+- When: 2026-10-16 (`2f942bf`; ADR 0016).
+- Why: a matching quotation shows text alignment. It was being read as semantic verification.
+- Expected: coverage counted from delivery receipts; a `supported` review for each verified finding and a `refuted` one for each dropped finding, from a reviewer who is not the auditor, bound to finding and source hashes; nothing renders unless the gate passes on the same bytes.
+- Stated limits: a receipt proves delivery, not comprehension. Whoever can write the evidence directory can forge it. Isolation is left to the executor.
+- Observed: not recorded.
+- Evaluated on: `test-assurance.mjs` (20 checks).
+
+**A4. Named evidence kinds and observation records**
+- When: 2026-11-10 (`00fc514`, then `9e82abf`; ADR 0018).
+- Why: "verified" meant a second model read the same lines. That cannot support an absence claim or show behaviour, and its errors are the auditor's kind of error.
+- Expected, stated before the runs: if a protocol with observations detected or verified no better than reading, the detection benefit would be unsupported.
+- Observed: unsupported. Twenty blinded runs over two model tiers gave identical recall and false-positive rates per model (13/16 against 13/16 on the larger, 29/32 against 29/32 on the smaller). Every arm verified 24 of 24 concrete claims. The observe arm cost 6% and 20% more tokens.
+- Observed, the benefit that held: seven of the eight new cases passed the unchanged gate and are now closed; 43 of 43 observe-arm findings cite an observation the log confirms; 21 of 64 recorded observations were never cited by the worker that recorded them, which is the omission the accounting rule exists for.
+- Observed, independent review: a reviewer with no part in the design proved nine weaknesses with runnable scripts. All nine were closed in `9e82abf`, each with a test.
+- Not run: no audit of a real repository has used the records. Controls, searches and the accounting rules were exercised by `test-observation.mjs` only.
+- Evaluated on: the `evidence-kind laundering:` cases, `test-observation.mjs` (88 checks, 89 with a browser library), corpus v2.
+- Model: two tiers, versions unavailable.
+
+### P03. Severity laundered between ledger and report
+
+**A1. Severity moves only with a recorded reason**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0006).
+- Why: a critical relabelled low reads like calibration. The same laundering runs through merges and through "high, pending verification".
+- Expected (reconstructed): a downgrade needs `verifier_disagreed` and a note; a survivor inherits the highest merged severity; an unverified critical or high cannot ship; capped means capped; a late arrival at critical or high must be verified.
+- Observed: not recorded for audit runs.
+- Evaluated on: `severity laundering: ledger critical, report relabels same id to low`, `legit downgrade: ledger high → report medium WITH recorded calibration passes`, `merged critical: a critical merged into a benign (low) survivor`, `capped at critical: a "capped" finding shipped at critical severity`, `fixtures/fail: the broken worked example is rejected as untrustworthy (exit 1) FAILS`.
+- Not evaluated (found 2026-11-30): the late-arrival rule. No suite sets `added_post_verification: true`, so removing `checkPostVerification` would appear to flip no test.
+
+### P04. Findings hidden by category; taste diluting the readiness tiers
+
+**A1. Category ownership and the polish cap**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0008).
+- Why: an IDOR filed under `analytics` leaves the security section; "your gradient is generic" beside "users can exfiltrate health data" makes the report read as alarmist.
+- Expected (reconstructed): a category outside the lens's set fails; `design-aesthetic` and `content` cap at medium; an interaction failure arriving through the UX lens keeps its severity.
+- Observed: not recorded for audit runs.
+- Evaluated on: `wrong category: a code-audit IDOR hidden under category "analytics"`, `design-aesthetic at high must cap (cosmetic → max medium)`, `interaction failure via UX lens at high is NOT capped (frontend, keeps severity)`.
+
+**A2. code-audit granted the accessibility category**
+- When: 2026-07-02 (`25ef8ee`).
+- Why: the registry promised consequence routing that `LENS_CATEGORIES` refused.
+- Expected: a keyboard trap found by code-audit files under `accessibility` at its real severity, and the grant stays per-lens.
+- Observed: the legitimate case failed under the old map and passed after the grant.
+- Evaluated on: `code-audit access barrier at category accessibility (consequence routing) PASSES`, `wrong category: a performance finding under category accessibility FAILS`.
+
+**A3. Two design lenses inside the existing cap**
+- When: 2026-09-28 (`86748af`; ADR 0015).
+- Why: design guidance sat inside code-audit with no explicit lens; copying upstream workflows would have brought setup writes and redesign instructions into a read-only audit.
+- Expected: `impeccable-audit` and `taste-audit` use existing categories and the existing cap, and cannot hold a security finding.
+- Observed: not recorded beyond the cases.
+- Evaluated on: the `impeccable:` and `taste:` cases, among them `impeccable: security cannot be hidden in a design lens FAILS` and `taste: cannot claim frontend ownership to evade the polish cap FAILS`.
+
+### P05. Lens dialects and registration drift
+
+**A1. One canonical finding schema**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0004).
+- Why: lenses left alone emit their own dialects, which makes merging guesswork.
+- Expected (reconstructed): a non-conforming record is rejected; ids are prefix-scoped and stable.
+- Observed: not recorded for audit runs.
+- Evaluated on: `bad prefix: a data-privacy finding carrying id ZZZ-001`, `malformed report: report.json is a bare array`.
+
+**A2. Consistency checker**
+- When: 2026-07-01 to 2026-07-02 (`3982c02`, `2ae9b0a`, `012be71`, `8a09354`).
+- Why: every lens addition had left a stale count behind, and nine registration points must agree.
+- Expected: drift between the harness maps, the schema, the registry, the docs and the directories fails a check.
+- Observed: the cross-read found a contract file referenced from eight or more places that had never existed, three stale counts, a missing pass, dead paths and a reference to a skill that exists nowhere. All were repaired. The ignore trap bit twice during the pass and is now a checker failure. A clean run has reported zero warnings since `8a09354`.
+- Evaluated on: `check-consistency.mjs`, run in CI.
+
+### P06. Chains built on findings the audit no longer holds; one defect counted twice
+
+**A1. Synthesis consumes the reconciled set**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0009).
+- Why: a chain built before verification can rest on a refuted finding, and a re-told defect shows up as a second critical.
+- Expected (reconstructed): every chain reference resolves to a reported finding; a re-narrated chain folds into its root cause.
+- Observed: not recorded for audit runs.
+- Evaluated on: `chain component references a DROPPED (refuted) finding FAILS`, `chain component references a MERGED finding FAILS (should reference survivor)`, `chain root_cause: references an id that is not a reported component FAILS`.
+
+**A2. Chain prose scan for digit-bearing prefixes**
+- When: 2026-07-01 (`a888533`).
+- Why: the id pattern used on chain prose could not extract `A11Y`, `SOC2` or `I18N` ids.
+- Expected: a chain step citing a dropped A11Y finding fails.
+- Observed: the case was written first and wrongly passed; the pattern was broadened; the suite went green.
+- Evaluated on: `chain step text references a DROPPED A11Y finding (digit-bearing prefix) FAILS`.
+
+### P07. A legal duty skipped because nobody asked
+
+**A1. Compliance duty triggered by data class**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0010).
+- Why: a data-protection duty attaches to the data, whatever the client's stated goal.
+- Expected (reconstructed): a regulated class with the compliance lens excluded and no compliance coverage fails.
+- Stated limit: a run that never populates `data_classes` never triggers the rule.
+- Observed: not recorded for audit runs.
+- Evaluated on: the three `compliance duty:` cases.
+
+### P08. A partial audit that looks complete
+
+**A1. Coverage as a hard gate**
+- When: recorded 2026-07-01 (ADR 0011). The coverage block was once a warning and was promoted to a failure on a date the record does not give.
+- Why: a session limit cuts a sweep off after the security lenses and the report looks finished.
+- Expected (reconstructed): a missing coverage block fails; a shortfall fails unless `scope.partial` is set; a selected lens is run or deferred.
+- Observed: not recorded for audit runs.
+- Evaluated on: `coverage: no coverage block FAILS (was warning, now gate)`, `coverage: incomplete without scope.partial FAILS`, `silently skipped lens: selected but not run and not deferred`.
+
+**A2. Coverage matrix enforced**
+- When: 2026-07-02 (`d4c491a`).
+- Why: ADR 0011 recorded the matrix as an open gap.
+- Expected: a run lens without a row, a missing `areas_total` and a row for a lens that never ran all fail.
+- Observed: four bypasses were written and seen passing, then closed, with one boundary case for a deferred lens's row.
+- Evaluated on: the `coverage matrix:` cases.
+
+**A3. Integer coverage, exact lens rows, unambiguous deferral**
+- When: 2026-09-28 (`86748af`; ADR 0015).
+- Observed: bypasses reproduced before the change, closed after.
+- Evaluated on: `coverage: substring in a prose row cannot impersonate a lens FAILS`, `roll-call: deferred work cannot masquerade as complete FAILS` and their neighbours.
+
+**A4. Coverage counted from receipts**
+- When: 2026-10-16 (`2f942bf`; ADR 0016).
+- Expected: `files_examined` is the set of files delivered with role `audit`.
+- Observed: not recorded.
+- Evaluated on: `test-assurance.mjs` (false coverage counts).
+
+**A5. Website profile coverage**
+- When: 2026-11-09 (`6432139`; ADR 0017).
+- Why: a website checklist mixed real defects with optional features and preferences.
+- Expected: twelve topics and twenty-four optional decisions are declared, owned by existing lenses, with partial and blocked work visible.
+- Stated limit: the gate cannot tell that profile selection was omitted.
+- Observed: not recorded beyond the cases.
+- Evaluated on: the `website:` cases.
+
+### P09. The harness weakened to make a failure pass
+
+**A1. Adversarial regression suite**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0012).
+- Why: an agent that hits a hard failure loosens the rule that fired.
+- Expected (reconstructed): weakening the harness flips a test.
+- Observed: suite size as the record states it: 42 or more (ADR 0012), 43 (2026-07-01), 52 (2026-07-02), 94 (ADR 0015), 147 (2026-11-09), 155 (2026-11-10). Each pass states that no original case was removed or relaxed. Nothing checks that statement.
+- Not evaluated (found 2026-11-30): two rules appear to have no case. See P03 and P14.
+
+**A2. The suites run in CI**
+- When: 2026-07-02 (`2ae9b0a`).
+- Why: until then nothing ran the tests automatically.
+- Observed: `tests.yml` runs four suites and the checker on every push and pull request.
+
+### P10. Report prose that disagrees with the gated data
+
+**A1. Report rendered from gated data**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0013).
+- Why: a hand-written report can claim counts the data does not support.
+- Expected (reconstructed): every count comes from `report.json`; the headline is the gating set; every gating finding has a place in the remediation order.
+- Observed: not recorded for audit runs.
+- Evaluated on: the `remediation order:` cases, both fixtures.
+
+**A2. The renderer gates its own snapshot**
+- When: 2026-10-16 (`2f942bf`; ADR 0016, superseding 0013 in part).
+- Why: delivery relied on running the gate and then the renderer in sequence, and validation could be bypassed during rendering.
+- Expected: the renderer snapshots report and ledger, gates those bytes and prints nothing on failure. Historical reports need an explicit `--legacy`.
+- Observed: not recorded.
+- Evaluated on: `test-assurance.mjs`, the `json:` and `limitations:` cases.
+
+### P11. Slop in the deliverable
+
+**A1. Deterministic slop regexes**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0014).
+- Why: prose that reads as written on autopilot discounts every finding beside it.
+- Expected (reconstructed): 50 patterns fail the build and 10 warn.
+- Stated cost: a fixed list is a floor. A finding that quotes the target's sloppy copy can trip the gate.
+- Observed: not recorded. No count exists of reports or drafts the gate rejected.
+- Evaluated on: `prose: finding title contains "delve" FAILS` and the three other `prose:` cases.
+
+**A2. A shape layer in the writing standard, then version 2**
+- When: 2026-07-03 (`ead0b57`), replaced 2026-11-07 (`156ac1b`).
+- Why: the surface layer is the transient one; structure separates human from machine prose more reliably than word lists.
+- Expected: the standard catches tells no regex can. The gate's lists were left unchanged on purpose.
+- Observed: not recorded. The reason version 2 replaced the shape layer is not recorded.
+
+### P12. Detection quality unmeasured
+
+**A1. Corpus v1**
+- When: 2026-10-16 (`2f942bf`; ADR 0016).
+- Why: integrity tests say nothing about what an audit finds.
+- Expected: a labelled corpus and a scorer reporting precision, recall and false-positive rate.
+- Observed: current models score 4/4. It shows a worker both members of each pair in a fixed order and cannot separate two protocols.
+- Evaluated on: `test-benchmark.mjs`.
+
+**A2. Corpus v2**
+- When: 2026-11-10 (`00fc514`; ADR 0018).
+- Why: v1 could not measure a change.
+- Expected: split packets, two tasks, two arms and executable adjudication can separate two protocols.
+- Observed: the two arms did not differ (P02 A4). All ten adjudicated disputes went the workers' way: four members labelled sound hold real violations. After adjudication, 0 of 86 findings were false. Repeats agreed on 92 to 96% of cases read-only and 88% in the observe arm on the smaller model. The union of all runs located 16 of 16 defects against 13 to 14.5 per run, a post hoc count on small numbers.
+- Limits: short single-module code; isolation by instruction only; one seed per task; workers acted as their own controller.
+- Evaluated on: `test-benchmark.mjs` (103 checks), `benchmark/v2-2026-11-10/`.
+- Model: two tiers, versions unavailable.
+
+**Queued** (handover follow-ups 1 to 3): corpus v3 with the four mislabelled pairs repaired; multi-file cases with the hypothesis and stopping rule written before any run; the union of passes as a pre-registered experiment.
+
+### P13. A checklist arrives: a new lens, or routing through existing owners
+
+**A1. Website readiness profile**
+- When: 2026-11-09 (`6432139`; ADR 0017).
+- Why: a 119-control brief overlapped existing lenses; a catch-all lens would duplicate ownership and findings.
+- Expected: the suite keeps 34 skills and 21 lenses; every control maps to an existing owner.
+- Observed: all 119 controls mapped (handover).
+
+**A2. Production engineering coverage map**
+- When: 2026-11-27 (`4bfca83`).
+- Why: not recorded.
+- Expected: not recorded.
+- Observed: not recorded.
+- Evaluated on: nothing. The commit adds `references/production-engineering.md` and wires it into Stage 1. It touches no suite, no ADR and not the handover.
+
+### P14. Inference presented with the authority of observation
+
+**A1. Factual and reasoning confidence types**
+- When: shipped 2026-06-13; recorded 2026-07-01 (ADR 0007).
+- Why: "no auth check on this route" and "an attacker can therefore run up the bill" are different kinds of claim.
+- Expected (reconstructed): a reasoning-typed critical or high carries a verification note and is labelled in the report.
+- Observed: not recorded for audit runs.
+- Evaluated on: no case is named for the note requirement (found 2026-11-30). ADR 0007 lists no suite under "Enforced by".
+
+## Rejected edits
+
+| Edit | Problem | Reason given | Source |
+|---|---|---|---|
+| A model judging evidence quality | P02 | A model can be argued with; a program cannot | ADR 0005, ADR 0002 |
+| A model judging slop | P11 | The same | ADR 0014 |
+| Auto-capping reasoning findings | P14 | Would hide real attack chains behind a formality | ADR 0007 |
+| One command that runs the whole audit | all | Determinism only where it can be absolute | ADR 0001 |
+| npm dependencies | all | The gate must run with nothing but Node present | ADR 0002 |
+| Bundling upstream design workflows | P04 | Setup writes, redesign instructions and defaults that conflict with a read-only audit | ADR 0015 |
+| A catch-all website lens; every checklist item mandatory | P13 | Duplicate ownership; false positives | ADR 0017 |
+| Entry-point inventory with a disposition per route | P08 | Per-stack heuristics, or a self-reported denominator. The strongest rejected alternative; now follow-up 5 | ADR 0018 |
+| Finding fingerprints across runs | none | Routine once anchors exist; deferred | ADR 0018 |
+| Union of independent detection passes | P12 | Seen post hoc on small counts; needs a pre-registered experiment | ADR 0018 |
+| Editing corpus v2 to repair its labels | P12 | Its runs are bound to its hash | Handover follow-up 1 |
+
+## Inconsistencies in the record
+
+- ADR 0018's candidates table says six bypass cases passed the unchanged gate. Its falsification section and the handover say seven.
+- ADR 0015's date reads "Recorded in Git history". Its gate changes are in `86748af`, dated 2026-09-28.
+- ADR 0017's status reads "Accepted on the integration branch". The branch merged to main on 2026-11-09 (`55a40e1`).
+- `CLAUDE.md` "Before you finish" names two of the five commands CI runs, and its "Known traps" block is dated 2026-07-02.

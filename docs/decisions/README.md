@@ -29,6 +29,8 @@ The first four are the spine; the rest hang off them.
 | [0017](0017-website-readiness-profile.md) | Website readiness profile | Existing lenses assess website topics; explicit optional decisions and evidence gaps stay in the gated report |
 | [0018](0018-observation-records-and-evidence-kinds.md) | Observation records and evidence kinds | Findings name their kind of evidence; searches and probes are recorded against the snapshot and re-derived by the gate |
 
+[IMPROVEMENT-MEMORY.md](IMPROVEMENT-MEMORY.md) indexes these records by the failure each one addressed: what was tried, what it was expected to do, what happened and what it was tested on. It is append-only.
+
 ## Format
 
 Each record: **Status · Date · Context · Decision · Consequences · Enforced by.** Keep them short. Cite enforcement as file + symbol (function or constant name) rather than line numbers, which drift.
