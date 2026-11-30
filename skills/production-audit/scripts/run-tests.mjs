@@ -1416,6 +1416,35 @@ cases.push(
   },
 );
 
+// Two rules the gate held with no case behind them: deleting either check left
+// the suite green. INVARIANT 2 rejects every input INVARIANT 3 rejects, so the
+// late-arrival case names the failure it expects; exit code alone cannot lock it.
+const GATING_ORDER = { remediation_order: [{ id: 'SEC-001', reason: 'the only gating finding' }] };
+cases.push(
+  {
+    name: 'late arrival: a high flagged added_post_verification and left unverified FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'added_post_verification finding at high but not re-verified',
+    ...single({ severity: 'high', added_post_verification: true }, GATING_ORDER),
+  },
+  {
+    name: 'late arrival: a high flagged added_post_verification and re-verified with evidence PASSES',
+    expect: 'pass',
+    ...single({ severity: 'high', added_post_verification: true, verification: VERIFIED }, GATING_ORDER),
+  },
+  {
+    name: 'reasoning high: verified with evidence but an empty verification note FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'reasoning-typed high must carry a verification.note',
+    ...single({ severity: 'high', confidence_type: 'reasoning', verification: { ...VERIFIED, note: '' } }, GATING_ORDER),
+  },
+  {
+    name: 'reasoning high: verified with evidence and a note tracing the inference PASSES',
+    expect: 'pass',
+    ...single({ severity: 'high', confidence_type: 'reasoning', verification: { ...VERIFIED, note: 'The handler reads the id from the query and no guard sits between them.' } }, GATING_ORDER),
+  },
+);
+
 // ---- run --------------------------------------------------------------------
 let passed = 0, failed = 0;
 for (const c of cases) {
@@ -1454,11 +1483,21 @@ for (const c of cases) {
       const wanted = Array.isArray(c.renderIncludes) ? c.renderIncludes : [c.renderIncludes];
       renderOk = rendered.status === 0 && wanted.every((text) => rendered.stdout.includes(text));
     }
-    const ok = got === c.expect && exitOk && jsonOk && renderOk && !res.error;
+    // failureIncludes pins a failing case to the check it is named for: the gate
+    // must exit 1 and print each text among its hard failures. Without it, a
+    // check shadowed by another can be deleted and no exit code changes.
+    let failureOk = true;
+    if (c.failureIncludes) {
+      const wanted = Array.isArray(c.failureIncludes) ? c.failureIncludes : [c.failureIncludes];
+      const hardFailures = res.stdout.split('HARD FAILURE(S)')[1] || '';
+      failureOk = res.status === 1 && wanted.every((text) => hardFailures.includes(text));
+    }
+    const ok = got === c.expect && exitOk && jsonOk && renderOk && failureOk && !res.error;
     if (ok) { passed++; console.log(`✔  ${c.name}  (expected ${c.expect}${c.expectExit != null ? `, exit ${c.expectExit}` : ''})`); }
     else {
       failed++;
       console.log(`✖  ${c.name}  — expected ${c.expect}${c.expectExit != null ? ` (exit ${c.expectExit})` : ''}, got ${got} (exit ${res.status})`);
+      if (!failureOk) console.log(`       the gate did not print the expected failure: ${[].concat(c.failureIncludes).join(' | ')}`);
       console.log(res.stdout.split('\n').filter((l) => l.includes('-') || l.includes('✖')).slice(0, 6).map((l) => `       ${l}`).join('\n'));
     }
   } finally {
