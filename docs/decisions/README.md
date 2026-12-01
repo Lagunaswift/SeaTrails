@@ -28,6 +28,7 @@ The first four are the spine; the rest hang off them.
 | [0016](0016-evidence-assurance-and-detection.md) | Evidence assurance and detection | Captured source delivery, independent finding review and separate detection calibration |
 | [0017](0017-website-readiness-profile.md) | Website readiness profile | Existing lenses assess website topics; explicit optional decisions and evidence gaps stay in the gated report |
 | [0018](0018-observation-records-and-evidence-kinds.md) | Observation records and evidence kinds | Findings name their kind of evidence; searches and probes are recorded against the snapshot and re-derived by the gate |
+| [0019](0019-hooks-for-limits-visible-only-in-the-tool-call.md) | Hooks for limits visible only in the tool call | One entry point for limits the artefacts never show: inert outside an audit, fails closed inside one, held to a friction budget; no hook is registered yet |
 
 [IMPROVEMENT-MEMORY.md](IMPROVEMENT-MEMORY.md) indexes these records by the failure each one addressed: what was tried, what it was expected to do, what happened and what it was tested on. It is append-only.
 

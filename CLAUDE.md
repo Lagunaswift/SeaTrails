@@ -9,7 +9,9 @@ The single most important idea: **skills run the audit; scripts gate it.** An ag
 ```
 skills/                         THE PRODUCT. Installed by copying into a target repo's .claude/skills/
   production-audit/             the orchestrator: SKILL.md (6 stages), ARCHITECTURE.md, references/ (contracts and profiles),
-                                scripts/ (audit-check.mjs, run-tests.mjs, render-report.mjs, fixtures/)
+                                scripts/ (audit-check.mjs, run-tests.mjs, render-report.mjs, fixtures/,
+                                hooks/hook.mjs — the hook entry point; no hook is registered, and it
+                                is inert without an audit marker)
   <21 lens dirs>                one concern each; see the lens table in README.md
   <12 craft dirs>               fix/design-phase skills (refactoring, testing-strategy, ui-ux-pro-max, …)
 docs/                           maintainer docs (tracked selectively — see .gitignore note below)
@@ -31,6 +33,7 @@ node skills/production-audit/scripts/run-tests.mjs            # harness regressi
 node skills/production-audit/scripts/test-assurance.mjs       # evidence capture and delivery
 node skills/production-audit/scripts/test-observation.mjs     # observation records, gate rules, findings export
 node skills/production-audit/scripts/test-benchmark.mjs       # corpus/scorer checks, not detector accuracy
+node skills/production-audit/scripts/test-hooks.mjs           # hook entry point: scope, output, faults, latency and friction budget
 node .claude/skills/release-check/scripts/check-consistency.mjs   # cross-file drift check (counts, enums, registry)
 node skills/production-audit/scripts/audit-check.mjs <audit-dir> [--repo <path>]   # gate an audit's artifacts
 node skills/production-audit/scripts/render-report.mjs <audit-dir>                 # render report.md from report.json
@@ -62,6 +65,8 @@ Adding or renaming a lens touches **all** of these, and missing one makes valid 
 7. `skills/production-audit/ARCHITECTURE.md` — lens table + inventory + count.
 8. `README.md` — the lens table and the "N skills total" line.
 9. `skills/production-audit/scripts/run-tests.mjs` — cases locking the new lens's ownership rules.
+
+A **hook rule** is one object in `RULES` in `skills/production-audit/scripts/hooks/hook.mjs`, with its cases in `test-hooks.mjs` written first. Hooks are for limits that show only in the tool call that breaks them; a limit the artefacts show belongs in the gate (ADR 0019). Every rule is inert without an audit marker, states its failure direction, and stays inside the latency ceiling the suite asserts; the registry holds at most eight limits. No hook is registered in this repository or by the install.
 
 Changing the **harness** (`audit-check.mjs`) has its own discipline — attack-first, test-locked, never weakened (`.claude/skills/harness-dev/`). The one-line version: write the bypass as a failing test case before touching the harness, and treat any PR that deletes or loosens an existing case as an attempted bypass.
 

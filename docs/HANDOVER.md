@@ -6,7 +6,51 @@ Written 2026-07-01 on branch `claude/opus-4.8-documentation-gy6nfh`, after a ful
 
 ## What this repo is
 
-seatrial (repo name SeaTrails): 34 Claude skills, comprising 21 audit lenses, the production-audit orchestrator and 12 craft skills. The zero-dependency gate, renderer and regression suite remain the execution checks. The core suite contains 159 cases, with 20 evidence integration checks, 88 observation checks (89 when a browser library resolves) and 103 corpus/scorer checks.
+seatrial (repo name SeaTrails): 34 Claude skills, comprising 21 audit lenses, the production-audit orchestrator and 12 craft skills. The zero-dependency gate, renderer and regression suite remain the execution checks. The core suite contains 159 cases, with 20 evidence integration checks, 88 observation checks (89 when a browser library resolves), 103 corpus/scorer checks and 120 hook checks. CI runs the five suites and the consistency checker.
+
+## Hook entry point (2026-11-30, extended 2026-12-01)
+
+**What exists.** `scripts/hooks/hook.mjs`, one zero-dependency entry point for Claude Code hooks, and `scripts/test-hooks.mjs`, its suite, which CI runs as its own step. ADR 0019 records the decision: which limits belong in a hook (those visible only in the tool call that breaks them), when the entry point is active, what it prints and exits with, what each fault does, the budget every rule is held to, and the hooks-reference facts all of that rests on, with the date they were read.
+
+**What does not exist.** No rule: `RULES` is empty. No registration: no settings file, skill frontmatter or plugin manifest names the entry point, and the install copies it inert. No marker: Stage 0 of the orchestrator does not write one yet. How the hooks ship is the maintainer's decision and has not been made.
+
+**When it acts.** Only while an audit is active, which means a file named `.seatrial-audit-active.json` in the audit directory. The frame looks in the project root (`CLAUDE_PROJECT_DIR`, else the hook process's working directory) and the directories directly inside it. With no marker every input gets exit 0, no output and no write. While the marker exists the frame denies writes to it and, as far as matching command text reaches, commands that remove or move it. The operator deletes it by hand.
+
+**How it fails, while active.** On `PreToolUse`, a deny prints the `permissionDecision` object, repeats the reason on stderr and exits 2, so it holds even if something else writes to stdout. Unreadable stdin denies. Each rule states a direction: a guard (`closed`) that throws, returns `allow`, returns a Promise or changes its input refuses the call; a recorder (`open`) that fails blocks nothing and is marked in that call's friction record. A tool no rule lists gets no decision. On `Stop`, a guard's fault blocks and unreadable stdin does not (exit 1): the agent cannot repair hook input. The full tables are in ADR 0019 and in the header of `hook.mjs`.
+
+**The budget.** Eight requirements, each asserted in the suite: inert outside an audit; one process per event; the frame never asks; an invocation within 100 ms at the median and 500 ms at worst; one file per invocation and no shared log; a failure direction on every rule; at most eight limits in the registry; friction recorded and readable with `node hook.mjs stats <audit-dir>`.
+
+| Measured on the build machine, 40 spawns a run, seven runs | Median | Worst |
+|---|---|---|
+| One invocation, audit active, Node start-up included | 36 to 40 ms | 47 to 62 ms |
+| One invocation, no audit, Node start-up included | 36 to 40 ms | 47 to 60 ms |
+| Bare `node -e ""` for comparison | about 23 ms | |
+
+No CI runner has been measured. If one cannot meet the ceiling the suite fails there, and that number is the finding: do not raise the ceiling to make it pass.
+
+**Friction numbers for a real audit: none.** No audit has run with hooks registered, so there is nothing to report yet. The first one should put its `stats` output here and, as Observed, in the improvement memory.
+
+**How it was built.** The suite came first and ended `50 failed, 0 passed` with no entry point; the first frame passed 53 checks. The budget's checks were then written and run against that frame before it changed (`53 failed, 62 passed` at the time; the final suite against the first frame ends `58 failed, 62 passed`). The suite now holds 120 checks; the first 53 are unchanged in name and expectation and run inside a project with a marker. 72 single-line mutants of `hook.mjs` each flip at least one named check. The consistency checker gained section 13, which fails a suite that `tests.yml` does not run; it was shown failing on `test-hooks.mjs` before the workflow had its step. No existing case or check was removed or relaxed, and the gate is untouched.
+
+**A defect the budget's checks found in the first frame.** It read stdin once, synchronously. Claude Code starts a hook process and writes its input afterwards. Spawned that way, twenty at once, the frame found the pipe empty for 7 of the 20 and denied calls it had never seen; with the write 200 ms late it denied all 20. The first suite could not see this because it handed the input over before the process started. The entry point now reads stdin to its end, for at most five seconds.
+
+**Adding a rule.** The header of `hook.mjs` gives the rule's shape and the header of `test-hooks.mjs` gives the shape of its cases; `harness-dev` has the map. Cases first: a refusal, its nearest legitimate call, the same refusal with no audit, and the rule's own failure in its stated direction.
+
+**What the hooks reference says that the rules still to be built must respect** (read 2026-11-30; details in ADR 0019):
+
+- A `Stop` hook is not a gate. Claude Code ends the turn after eight blocked stops in a row, `onFailure` has no effect on `Stop`, and `Stop` does not fire on an interrupt. A stop rule for "nothing is delivered until the gate exits 0" slows an ungated delivery and explains itself; the renderer's own validation stays the control.
+- Hooks from settings files, managed settings and plugins are documented to fire inside subagents. Hooks in a skill's frontmatter are not. That bears on the shipping route.
+- A file named with `@` in a prompt reaches the model with no tool call, so no `Read` hook sees it.
+- A `Bash` matcher does not match the `PowerShell` tool.
+- The reference gives no `tool_response` shape for `Read` on `PostToolUse` and no input table for `NotebookEdit`. A rule that reads either needs a captured sample first.
+- A settings file can switch hooks off, and settings edits take effect mid-session.
+- The reference shows `CLAUDE_PROJECT_DIR` as a placeholder in hook commands and as a variable inside an example hook script. It does not say outright that every hook process has it in its environment. The frame's fallback, the working directory, may follow the agent's `cd`.
+
+**Open for whoever builds on this.** The marker cannot hold state that changes during the audit, because the frame refuses writes to it: a rule that must remember an answer keeps it elsewhere. A recorder's failure reaches the friction record and stderr only; no gate rule yet makes a report with recorder failures declare itself partial. An audit directory more than one level below the project root is not found, and the hooks are then inert without saying so.
+
+**Not run.** No hook has run inside Claude Code from this repository. The suite's inputs follow the reference's tables and examples and were not captured from a session. The suite ran on Node 22; Node 16 and Windows were not tried.
+
+The attempts are in `docs/decisions/IMPROVEMENT-MEMORY.md` (P15 A1 and A2, P09 A4).
 
 ## Two unlocked gate rules (2026-11-30)
 
@@ -127,6 +171,7 @@ Expected at that date: 147 core cases, 20 assurance checks and 17 corpus/scorer 
 | 2026-11-07 | `anti-slop-writing-v2` | anti-slop-writing moves to version 2.0: the Root Problem tests (provenance, asymmetry, friction), the stop rule, the anti-forgery guard and late-2026 current-model tells replace the shape layer; frontmatter and the lens contract unchanged |
 | 2026-11-10 | `claude/new-session-qljzjh` | observation records, named evidence kinds, findings export, corpus v2 with split packets, two tasks, two arms and adjudication; twenty blinded runs recorded (ADR 0018) |
 | 2026-11-10 | `claude/new-session-qljzjh` | licence changed from MIT to Apache-2.0: `LICENSE`, `NOTICE` (LagunaForge), a header on every project-owned `.mjs` file; the vendored Python in `ui-ux-pro-max` carries no header because its origin and terms are unrecorded |
+| 2026-11-30 | `hooks-audit-run` | hook entry point with an empty rule registry, inert without an audit marker and held to a friction budget; its suite as a fifth suite in CI; a checker rule that every suite is a CI step (ADR 0019); no hook registered |
 
 ## What this branch changed
 

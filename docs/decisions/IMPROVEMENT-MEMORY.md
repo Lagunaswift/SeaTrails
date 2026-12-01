@@ -232,6 +232,10 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - When: 2026-11-30, branch `hooks-audit-run`.
 - Why: A2 holds only for the suites someone remembered to add to `tests.yml`. A fifth suite is about to be added (P15 A1), and a suite outside CI locks nothing.
 - Expected, stated before the rule was written: with `test-hooks.mjs` present and `tests.yml` unchanged, the new checker rule fails and names the file. With the step added, the checker is clean. The four existing suites already satisfy the rule.
+- Observed: as expected. With the suite present and the workflow unchanged the checker ended `1 failure(s), 0 warning(s)` and named `skills/production-audit/scripts/test-hooks.mjs`. With the suite moved aside it ended `0 failure(s)`, so the four existing suites satisfy the rule. With the step added it is clean.
+- Not evaluated: whether the workflow's steps are required by branch protection, which the repository does not show. The rule reads `run: node <path>` lines and would miss a suite run some other way.
+- Evaluated on: `check-consistency.mjs` section 13, run in those three states.
+- Model: claude-fable-5-2.
 
 ### P10. Report prose that disagrees with the gated data
 
@@ -325,6 +329,22 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 - When: 2026-11-30, branch `hooks-audit-run`. The frame only: no rule, and nothing registered with Claude Code.
 - Why: a limit broken inside a tool call can be refused only at the tool call. Before any rule is written, the layer needs one entry point whose behaviour on bad input is decided and locked, because a guard that passes what it cannot read is worse than no guard: it reads as enforcement.
 - Expected, stated before any file was written: the suite is written first and, with no `hook.mjs`, every check fails because nothing answers a hook call. Once the entry point exists: on `PreToolUse` a deny prints a `permissionDecision: "deny"` object on stdout, the reason on stderr, and exits 2; an ask prints the `"ask"` object and exits 0; no decision prints nothing and exits 0. Unreadable stdin on `PreToolUse` denies. A tool no rule lists gets no decision, whatever rules exist. Unreadable stdin on `Stop` does not block. A rule that throws fails closed: deny on `PreToolUse`, block on `Stop`. A rule cannot return `allow`. With the unreadable-stdin denial removed from a scratch copy, the check named for it flips and no other moves.
+- Observed: the suite, run with no `hook.mjs`, ended `50 failed, 0 passed`: every spawn exited 1 with Node's "Cannot find module" and every function check reported that the module did not load. With the entry point written it ends `53 hook checks passed`, three checks having been added while building. Each output and fault behaves as stated above. One expectation was wrong: removing the unreadable-stdin refusal flips twelve checks, because every unreadable-stdin check on every event passes through that line. Removing only the `Stop` exemption flips one, `malformed stdin on Stop does NOT BLOCK: exit 1 with the fault on stderr`.
+- Observed beyond the expectation: a missing hook script exits 1, which Claude Code treats as a non-blocking error, so the state before this attempt failed open and would again if the file were absent after registration. Comparing raw paths to decide whether the file is the entry point makes a hook started through a symlink print nothing and exit 0; the entry point resolves both paths, and a check spawns it through a symlink. An event argument that disagrees with stdin is refused on the event stdin names, and on the argument's event when stdin names one the frame has no rules for.
+- Not evaluated: any run inside Claude Code. The inputs follow the hooks reference as read on 2026-11-30 and were not captured from a session. Node 16 and Windows were not tried. The suite ran on Node 22.
+- Evaluated on: `test-hooks.mjs` (53 checks) against `hook.mjs`, and against 28 scratch copies each with one line changed: a fault passed through, a refusal exiting 0 or losing its stdout or stderr, a rule run for a tool it does not list, `allow` accepted, the input left unfrozen, the registry unchecked, an event mismatch ignored, the entry test comparing raw paths, and others. Every copy failed at least one named check. The four other suites and the checker pass unchanged; `run-tests.mjs` still holds 159 cases.
+- Model: claude-fable-5-2.
+
+**A2. The frame held to a scope and a friction budget**
+- When: 2026-12-01, branch `hooks-audit-run`, after A1's frame was committed (`4993859`) and before any rule. This entry was written after the change. The requirements arrived as eight numbered points while A1 was being finished; the checks were written and run against A1's frame before it changed, and this entry was not. Its Expected line restates those points as they were given.
+- Why: A1's frame had no off state. Registered through a settings file it would have judged every tool call of every session in the target repository, audit or not, and refused the first one it could not read. A review of a comparable hook kit reported that outcome: timeouts, collisions between sessions and hundreds of approval prompts.
+- Expected (the eight points, given before the change): with no active audit every input gets no decision and nothing is written, and unreadable stdin on `PreToolUse` denies only while an audit is active; every rule for an event runs in the one process; the frame never asks; a spawned invocation finishes within 100 ms at the median and 500 ms at worst; twenty simultaneous invocations leave twenty intact records with no shared file; a guard's error refuses and a recorder's does not block; the registry refuses a ninth limit; an audit's invocations, denials, prompts and hook time can be read back.
+- Observed: the budget's checks, run against A1's frame, ended `53 failed, 62 passed`, and the final suite against it `58 failed, 62 passed`. (The commit that made the change, `f529be2`, says 57: it was measured one check earlier.) Against the new frame the suite ends `120 hook checks passed`. A1's 53 checks keep their names and expectations and now run inside a project that holds a marker. Latency over seven runs of 40 spawns on the build machine: median 36 to 40 ms, worst 47 to 62 ms, Node start-up included, with an audit and without. A bare `node -e ""` took about 23 ms there.
+- Observed beyond the expectation: A1's frame read stdin once, synchronously. The twenty-at-once check starts the process first and writes its input afterwards, as Claude Code does. 7 of the 20 calls were denied unseen: the read found the pipe empty and the frame failed closed on "stdin is empty". With the write held back 200 ms, 20 of 20. A1's suite passed the input before the process started and could not see it. Registered as it stood, A1's frame would have refused real calls at random; with no audit its early exit also broke the writer's pipe. The entry point now reads stdin to its end, for at most five seconds.
+- A caution from the mutation run: the mutant that removes the inert check wrote 52 friction records into the directory the run was started from, which was the repository root. They were deleted. Run mutants from a scratch directory.
+- Not evaluated: latency on a CI runner; any run inside Claude Code, so no friction numbers for a real audit exist; whether `CLAUDE_PROJECT_DIR` reaches a hook process's environment; Node 16; Windows, where the `PowerShell` matching and backslash paths rest on reading the reference.
+- Evaluated on: `test-hooks.mjs` (120 checks) against `hook.mjs`, and against 72 scratch copies each with one line changed. Every copy fails at least one named check. One, which scanned a whole command line where the frame scans one simple command at a time, passed until a check was added for it.
+- Model: claude-fable-5-2.
 
 ## Rejected edits
 
@@ -342,6 +362,17 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 | Union of independent detection passes | P12 | Seen post hoc on small counts; needs a pre-registered experiment | ADR 0018 |
 | Editing corpus v2 to repair its labels | P12 | Its runs are bound to its hash | Handover follow-up 1 |
 | Removing `checkPostVerification` as redundant with INVARIANT 2 | P03 | It prints the remedy for a late arrival and still holds the rule if INVARIANT 2 is loosened. The task covered the suite only | P03 A2 |
+| A hook deny as JSON on exit 0 only | P15 | Anything else written to stdout turns the deny into plain text and the call proceeds. Exit 2 with stderr blocks whatever stdout holds | ADR 0019 |
+| Blocking a `Stop` when hook stdin is unreadable | P15 | The agent cannot repair hook input; the block costs up to eight continuations a turn and enforces nothing | ADR 0019 |
+| A hook rule that returns `allow` | P15 | An allow skips the permission prompt; a guard must not grant | ADR 0019 |
+| A wildcard that runs a hook rule for every tool | P15 | `tool_input` differs per tool. The cost of refusing it: a tool no rule lists is unguarded | ADR 0019 |
+| A flag or variable in `hook.mjs` that loads rules from a path, for tests | P15 | A door in a guard. The suite runs itself as the hook process | ADR 0019 |
+| Hooks that guard every session, audit or not | P15 | A settings-file install would refuse ordinary edits in the target repository, and the hooks would be switched off | ADR 0019 |
+| Finding the active audit from `cwd` in the hook input | P15 | It follows the agent's `cd` and cannot be read when stdin is malformed | ADR 0019 |
+| A pointer file naming the audit directory | P15 | Two files for Stage 0 to write, and inert hooks if the second is forgotten. The cost of refusing it: the audit directory must be the project root or directly inside it | ADR 0019 |
+| One shared friction log, appended to by every hook process | P15 | Hook processes run in parallel; a shared file needs a lock or loses lines | ADR 0019 |
+| Reading hook stdin once, synchronously | P15 | Finds the pipe empty when the writer is a moment behind and refuses calls it never saw (P15 A2) | ADR 0019 |
+| Raising the latency ceiling to suit a slow runner | P15 | The ceiling is the budget. A runner that misses it is a measurement to report | ADR 0019 |
 
 ## Inconsistencies in the record
 

@@ -1,6 +1,6 @@
 ---
 name: harness-dev
-description: "Use this skill before touching skills/production-audit/scripts/ — audit-check.mjs (the integrity gate), run-tests.mjs (the adversarial regression suite), or render-report.mjs (the renderer). Trigger on 'change the harness', 'add a check to audit-check', 'harness failure', 'add a slop pattern', 'the gate is wrong'. It encodes the attack-first discipline: every behaviour change starts as a bypass case in the test suite, and weakening the harness flips a test."
+description: "Use this skill before touching skills/production-audit/scripts/ — audit-check.mjs (the integrity gate), run-tests.mjs (the adversarial regression suite), render-report.mjs (the renderer), or hooks/hook.mjs (the hook entry point) and its suite test-hooks.mjs. Trigger on 'change the harness', 'add a check to audit-check', 'harness failure', 'add a slop pattern', 'the gate is wrong', 'add a hook rule'. It encodes the attack-first discipline: every behaviour change starts as a bypass case in the test suite, and weakening the harness flips a test."
 ---
 
 # Changing the integrity harness
@@ -36,6 +36,22 @@ A failing case may add `failureIncludes` (a string or an array of strings): the 
 
 Name cases the house way: `<attack>: <what the bad audit did> FAILS` / `<legitimate thing> PASSES`. The name is documentation — a reader should understand the bypass from the name alone.
 
+## Map of hooks/hook.mjs and test-hooks.mjs
+
+`hooks/hook.mjs` is the entry point for Claude Code hooks, which hold the limits that show only in the tool call that breaks them (ADR 0019). No hook is registered in this repository or by the install. The file's header is the contract: when it acts, what it prints and exits with, what each fault does, what it records, how to add a rule.
+
+- **Inert outside an audit.** `findAudit` looks for `.seatrial-audit-active.json` in the project root (`CLAUDE_PROJECT_DIR`, else the process's working directory) and the directories directly inside it. With no marker, `run` returns no decision for every input and writes nothing. `markerFault` is the frame's own guard on the marker; it is not a rule.
+- **`RULES`** is the registry: `id`, `limit`, `event`, `tools` (exact tool names, on tool events only), `direction` and `run(input, context)`. `registryFaults` names every malformed entry, refuses a rule with no direction and refuses more than `MAX_LIMITS` (eight) distinct ids. One limit may register a guard and a recorder under one id, on two events. A malformed registry refuses every call.
+- **`direction`** is `'closed'` for a guard, whose failure refuses the call, or `'open'` for a recorder, whose failure blocks nothing and is written into the friction record as partial.
+- **`run` → `readInput` → `evaluate` → `respond`**, with `refuse` for faults and `record` for the friction record. `run` is the whole pipeline as a function and does not throw; `cli` is the process around it and reads stdin to its end before judging.
+- **A rule reaches the disk, the clock and the environment through `context` only**, which also carries the active audit. A guard returns nothing, `deny` or `ask` on `PreToolUse`, or `block` on `PostToolUse` and `Stop`. A rule that returns `allow` is refused: hooks narrow what may run.
+- **Friction**: one file per invocation under `<audit-dir>/hook-friction/`, never a shared log. `stats` and `node hook.mjs stats <audit-dir>` add them up.
+- **Exit codes**: 0 = no decision, or an ask; 2 = a deny, a block or a fault that fails closed; 1 = a fault reported without blocking (unreadable stdin on `Stop`). Claude Code reads these — never repurpose them.
+
+`test-hooks.mjs` spawns the real entry point and compares exit code, stdout and stderr. To exercise refusals it runs itself as the hook process (`--as-hook <ruleset>`) with test-only rules, through the same `cli()`. Never give `hook.mjs` a flag or variable that loads rules from outside the file: that is a door in a guard. The suite also asserts the budget: 100 ms at the median and 500 ms at worst per spawned invocation, Node start-up included. If a machine misses it, report the numbers. Do not raise the ceiling.
+
+Adding a rule is attack-first like any gate change. Read the current hooks reference before handling an input or output field; ADR 0019 lists the facts relied on and the date they were read, and the reference wins where they differ. Write four cases in the marked block of `test-hooks.mjs` and watch them fail against the unchanged entry point: the refusal, its nearest legitimate call, the same refusal with no active audit (which must get no decision), and the rule's own failure in its stated direction. Register the rule. Then delete its check in a scratch copy of `scripts/`, run the suite from a scratch directory, and watch the refusal flip.
+
 ## Slop-pattern changes
 
 `SLOP_HARD` (hard-fail, unambiguous tells) and `SLOP_WARN` (borderline, warn only) in `audit-check.mjs`. To add a pattern: decide the tier honestly (a word with legitimate technical uses goes in WARN — "robust" is sometimes just the word), add the regex with its `why` string, and add a regression case for HARD additions. Keep the README's counts in sync if it states them.
@@ -48,6 +64,7 @@ The renderer computes everything from `report.json` — keep it that way: no new
 
 ```bash
 node skills/production-audit/scripts/run-tests.mjs      # every case, expected exit codes, 0 failed
+node skills/production-audit/scripts/test-hooks.mjs     # after any change under scripts/hooks/
 node .claude/skills/release-check/scripts/check-consistency.mjs
 ```
 
