@@ -30,6 +30,7 @@ The first four are the spine; the rest hang off them.
 | [0018](0018-observation-records-and-evidence-kinds.md) | Observation records and evidence kinds | Findings name their kind of evidence; searches and probes are recorded against the snapshot and re-derived by the gate |
 | [0020](0020-read-only-lens-and-verifier-workers.md) | Read-only lens and verifier workers | Lens and verifier workers are subagents with `Read`, `Grep` and `Glob` only; they return text and the orchestrator does everything that writes or runs |
 | [0021](0021-post-run-transcript-audit.md) | Post-run transcript audit | What the workers returned is compared with the ledger after the run, from the host's session transcripts; a format the parser does not know is unverified, never clean |
+| [0022](0022-receipts-backed-by-the-host-transcript.md) | Receipts backed by the host's transcript | A file counts as read by a worker when the lines the host recorded are every line of it; a capture receipt must match such a read, under the id the host gave the worker |
 
 Number 0019 is not used. It was written for a live hook layer and withdrawn before merge; the improvement memory records the attempt under P15.
 

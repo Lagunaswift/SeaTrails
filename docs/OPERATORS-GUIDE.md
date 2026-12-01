@@ -73,7 +73,7 @@ Gate first, render second, always with `--repo`. Never hand-write or hand-edit `
 The gate reads the ledger as it finds it. To check what went into it, audit the session transcripts first and hand the gate the result:
 
 ```bash
-node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts <session.jsonl or its directory> --audit-dir audit/ --out /external/evidence/transcript-audit.json
+node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts <session.jsonl or its directory> --audit-dir audit/ --repo . --out /external/evidence/transcript-audit.json
 node .claude/skills/production-audit/scripts/audit-check.mjs audit/ --repo . --transcript-audit /external/evidence/transcript-audit.json
 ```
 
@@ -91,6 +91,9 @@ The failure messages name the invariant. The common ones:
 | transcript audit: … not an append | the ledger was rewritten during the run | compare the ledger with the workers' replies in the output's `returned` list; restore anything missing; create with `>>` or `Write` and append with `>>` next time |
 | transcript audit: could not judge | the audit was unverified | read the reason: an unknown Claude Code version needs the parser updated; a reply with no block needs the lens re-run |
 | transcript audit: computed for a different ledger | the ledger changed after the audit ran | run `audit-transcript.mjs` again |
+| transcript audit: … under files_examined and did not read it whole | a worker counted a file it read in part, or never read | re-run the lens over that file, or take the file out of the lens's coverage row and count |
+| transcript audit: … never received its SKILL.md | the worker ran a lens without reading its skill, and the prompt did not hold the text | re-run the lens; its findings came from a worker that did not have the method |
+| assurance: receipt … is not backed by the host's record | a receipt names a file its actor did not read whole, or an actor the transcripts do not hold | register receipts under the agent id, only for files that worker read whole; run the transcript audit with `--repo` |
 | severity laundering | report severity < ledger severity, silently | either restore the severity or record the calibration (`verifier_disagreed: true` + note) |
 | junk evidence | "verified" without quoted code | quote the actual code: file:line or a backtick span, ≥12 chars |
 | category not plausible for lens | mis-binned finding | file it under a category the lens owns (see `LENS_CATEGORIES`) |
@@ -140,7 +143,7 @@ After reconciliation, update each profile finding reference to its surviving ID.
 
 ## New audit evidence and detection calibration
 
-Before starting an audit, follow `skills/production-audit/references/evidence-assurance.md`. The controller must capture source deliveries and retain separate reviewer responses. New rendering requires those records. Use `--legacy` only for historical artifacts and retain the printed limitation. The same reference documents blinded benchmark preparation and scoring; regression counts are not detection accuracy.
+Before starting an audit, follow `skills/production-audit/references/evidence-assurance.md`. The controller must capture source deliveries and retain separate reviewer responses. With the read-only workers the worker reads each file itself, the controller registers `capture-source.mjs receipt` under the worker's agent id once it returns, and the gate accepts those receipts only beside the transcript audit's output (ADR 0022). Run the transcript audit before anything edits the repository: it compares what each worker was handed with the files on disk. New rendering requires those records. Use `--legacy` only for historical artifacts and retain the printed limitation. The same reference documents blinded benchmark preparation and scoring; regression counts are not detection accuracy.
 
 ## Recording observations
 
