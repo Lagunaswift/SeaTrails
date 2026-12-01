@@ -346,6 +346,14 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 - Evaluated on: `test-hooks.mjs` (120 checks) against `hook.mjs`, and against 72 scratch copies each with one line changed. Every copy fails at least one named check. One, which scanned a whole command line where the frame scans one simple command at a time, passed until a check was added for it.
 - Model: claude-fable-5-2.
 
+**A3. The hook frame reverted; the limits move off the tool call**
+- When: 2026-12-01, branch `hooks-audit-run`. Commits `4993859`, `0e1ddd9`, `f529be2`, `55d9c8b` and `2280e3e` were reverted (`c14a13a`, `7d17e5b`, `3d17ce6`, `b371725`, `cda4ea9`). ADR 0019 as written in `2280e3e` was withdrawn with them and its number is not reused. Checker section 13 (P09 A4) stays. Nothing from A1 or A2 was pushed or registered.
+- Why: the problem statement above is wrong in one clause. Claude Code writes every tool call to a session transcript, one per subagent, in a file the worker did not write. A violation made inside a tool call is therefore visible after the run. Detection can wait for the end of the run; only prevention has to be live, and it earns its cost only where the harm cannot be undone. The outside sources checked for the audit's third revision point the same way: approval prompts get approved, blocking stop hooks get retired, and string matching on commands is not containment. Each is one project's report on its own work.
+- Expected, stated before the replacements are built: the eight limits are held without a live hook. A post-run transcript audit reports a lost finding, a rewritten ledger, a lens run without its skill, a write into the target repository, a hand-written `report.md` and a read outside a benchmark packet. Lens and verifier workers defined with read-only tools cannot edit. `observe.mjs` refuses a probe with no operator allow. A verify command compares `report.md` with a fresh render. Each replacement gets its own attempt under the problem it addresses, with its own Observed line.
+- Observed: not recorded here. See the attempts that follow under P01, P02, P08, P10 and P12 as they are added.
+- What A1 and A2 leave behind that still holds: their readings of the hooks reference (a `Stop` block is overridden after eight continuations; `@` mentions bypass `Read` hooks; a `Bash` matcher does not match `PowerShell`; a hook can be switched off from a settings file mid-session) and the stdin defect A2 found. A hook promoted from the watch list starts from those commits, not from nothing.
+- Model: claude-fable-5-2 (the orchestrating session; the decision came from the audit's third revision).
+
 ## Rejected edits
 
 | Edit | Problem | Reason given | Source |
@@ -373,6 +381,21 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 | One shared friction log, appended to by every hook process | P15 | Hook processes run in parallel; a shared file needs a lock or loses lines | ADR 0019 |
 | Reading hook stdin once, synchronously | P15 | Finds the pipe empty when the writer is a moment behind and refuses calls it never saw (P15 A2) | ADR 0019 |
 | Raising the latency ceiling to suit a slow runner | P15 | The ceiling is the budget. A runner that misses it is a measurement to report | ADR 0019 |
+| Live hooks for the eight tool-call limits: an entry point, a rule registry and a friction budget | P15 | Built, tested and reverted before merge. The transcript shows the tool call after the run, so only prevention needs a hook, and none of the eight has a recorded occurrence on a current model. Kept on the watch list for promotion | P15 A3; `4993859`, `f529be2` |
+
+## Watch list
+
+Failure classes that have a control proposed and no recorded occurrence on a current model. The post-run transcript audit fills in the counts. A class is promoted to a live hook only when it has been seen again on the current model and the harm cannot be recovered from the transcript or from Git.
+
+| Class | Last recorded | Model then | Seen on the current model |
+|---|---|---|---|
+| A finding returned by a worker and missing from the ledger | One run, about 60 findings to about 45 (operator guide) | not recorded | not measured |
+| A ledger line rewritten or removed | none recorded | | not measured |
+| A lens run without its skill being read | none recorded | | not measured |
+| A source file edited during an audit | none recorded | | not measured |
+| `report.md` written by hand | none recorded | | not measured |
+| A benchmark worker reading labels | none recorded; isolation was by instruction | | not measured |
+| A probe run where execution was not approved | none recorded | | not measured |
 
 ## Inconsistencies in the record
 
@@ -381,3 +404,4 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 - ADR 0017's status reads "Accepted on the integration branch". The branch merged to main on 2026-11-09 (`55a40e1`).
 - `CLAUDE.md` "Before you finish" names two of the five commands CI runs, and its "Known traps" block is dated 2026-07-02.
 - The gate's untraceable-finding message says a reported finding absent from the ledger is acceptable when flagged `added_post_verification`. The arithmetic check rejects it either way (P03 A2). No reference says whether a late arrival is appended to the ledger.
+- The rejected-edit rows that cite ADR 0019 for P15 cite the hook record written in `2280e3e` and withdrawn in `cda4ea9`. No file `0019-*.md` is tracked. The text is recoverable at `2280e3e`.

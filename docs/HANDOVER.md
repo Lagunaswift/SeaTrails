@@ -27,6 +27,12 @@ The runner gained one optional field, `failureIncludes`: the gate must exit 1 an
 
 The attempts, with expected and observed results, are in `docs/decisions/IMPROVEMENT-MEMORY.md` (P03 A2, P09 A3, P14 A2).
 
+## Hook frame built and reverted (2026-12-01)
+
+A hook entry point (`scripts/hooks/hook.mjs`), its suite of 120 checks and ADR 0019 were built on this branch under the first two revisions of the hooks audit, then reverted when the third revision moved every former hook to a post-run transcript audit, tool restriction, the scripts themselves or filesystem separation. No hook was registered or pushed. The code is recoverable at `4993859` and `f529be2`. The improvement memory keeps the attempt (P15 A1 to A3) and a watch list: a failure class is promoted to a live hook only when it is seen again on the current model and cannot be recovered from the transcript or from Git.
+
+One change from that work stays: checker section 13 fails any suite in `skills/production-audit/scripts/` (`run-tests.mjs` or a `test-*.mjs`) that has no `run: node` step in `tests.yml`.
+
 ## Observation records update (2026-11-10)
 
 **What exists.** Verified findings name their evidence basis. `observe.mjs` records a replayable search or an executed probe against the captured snapshot, with an optional control replacement of the cited file. `observation.mjs` holds the recording logic and the gate rules; `audit-check.mjs` calls it after `checkAssurance`. `export-findings.mjs` writes a sealed bundle for another tool. Contracts: `references/observation-contract.md`, `references/findings-interchange.md`. Decision and rejected alternatives: ADR 0018. Reports opt in with `assurance_version: 2`; version 1 and legacy behaviour are unchanged except that a legacy report can no longer cite observation-backed evidence.
