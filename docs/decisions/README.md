@@ -28,6 +28,7 @@ The first four are the spine; the rest hang off them.
 | [0016](0016-evidence-assurance-and-detection.md) | Evidence assurance and detection | Captured source delivery, independent finding review and separate detection calibration |
 | [0017](0017-website-readiness-profile.md) | Website readiness profile | Existing lenses assess website topics; explicit optional decisions and evidence gaps stay in the gated report |
 | [0018](0018-observation-records-and-evidence-kinds.md) | Observation records and evidence kinds | Findings name their kind of evidence; searches and probes are recorded against the snapshot and re-derived by the gate |
+| [0020](0020-read-only-lens-and-verifier-workers.md) | Read-only lens and verifier workers | Lens and verifier workers are subagents with `Read`, `Grep` and `Glob` only; they return text and the orchestrator does everything that writes or runs |
 
 Number 0019 is not used. It was written for a live hook layer and withdrawn before merge; the improvement memory records the attempt under P15.
 

@@ -4,14 +4,17 @@ How to run the full audit suite against a target repo with a capable agent (Clau
 
 ## 1. Install into the target repo
 
-The suite is drop-in: copy the skills tree into the target repo's `.claude/skills/`.
+The suite is drop-in: copy the skills tree into the target repo's `.claude/skills/` and the two worker definitions into its `.claude/agents/`.
 
 ```bash
 # from the seatrial repo root
 cp -R skills/. /path/to/target-repo/.claude/skills/
+cp -R agents/. /path/to/target-repo/.claude/agents/
 ```
 
-Every internal path in the suite (`node .claude/skills/production-audit/scripts/...`, registry skill paths) assumes exactly this location. Nothing needs installing beyond the copy: the gate/render scripts are zero-dependency Node 16+, and `ui-ux-pro-max` (only needed in the fix phase) wants a stock Python 3.
+Every internal path in the suite (`node .claude/skills/production-audit/scripts/...`, registry skill paths) assumes exactly this location. Nothing needs installing beyond the two copies: the gate/render scripts are zero-dependency Node 16+, and `ui-ux-pro-max` (only needed in the fix phase) wants a stock Python 3.
+
+The second copy is what makes the lens and verifier workers read-only. `agents/` holds `seatrial-lens.md` and `seatrial-verifier.md`, each a Claude Code subagent definition with `tools: Read, Grep, Glob`. Claude Code loads project definitions from `.claude/agents/`: on version 2.1.333 both names appear in a new session's agent list. Skip the copy and the orchestrator has no such worker to spawn. It is told to say so before any lens runs, and a run that goes ahead uses workers that may hold a shell and write tools. A definition of the same name supplied through managed settings or the `--agents` flag takes precedence over the project's, so check for one before relying on these.
 
 In the **target** repo, make sure audit artifacts can't be committed: seatrial's own `.gitignore` lines are the model (`*report*.json`, `*report*.md`, the audit dir). The report names real findings about a live app — treat it like a pentest report.
 
@@ -27,13 +30,28 @@ Stage 0 (stack profile — including `data_classes`, which arms the compliance g
 
 Stage 2 is the bulk of the run and is where a strong operator model pays for itself. The pattern that works:
 
-- **One subagent per lens**, run in parallel batches by registry priority (priority 1 first: code-audit, ai-saas-security; then 2: scaling, ops, privacy, dependency, infrastructure; then 3–5). Parallel atomic lenses are safe — they only append findings; nothing reconciles until Stage 3.
+- **One `seatrial-lens` subagent per lens**, spawned by that name and run in parallel batches by registry priority (priority 1 first: code-audit, ai-saas-security; then 2: scaling, ops, privacy, dependency, infrastructure; then 3–5). Parallel atomic lenses are safe: the workers only read, and the orchestrator alone appends, one reply at a time; nothing reconciles until Stage 3.
 - **The subagent prompt is scripted** by `references/running-the-lenses.md` §5 and it is not optional. Each subagent must be told: read `.claude/skills/<lens>/SKILL.md` and its references first; follow its passes adapted to the stack profile (pass the profile in); emit findings in the canonical schema with the lens's prefix; the schema **overrides** the backing skill's own output-format prose. A subagent that skips the skill produces ad-hoc findings — the quality difference is the entire point of the suite.
-- **Append, never summarise.** Each finding goes into `raw-findings.jsonl` as discovered, verbatim, in schema shape. The historical failure this prevents: a run that compressed ~60 findings to ~45 in a summarising step and lost criticals. Have subagents return their findings as JSONL and append mechanically.
+- **Append, never summarise.** Each finding goes into `raw-findings.jsonl` as discovered, verbatim, in schema shape. The historical failure this prevents: a run that compressed ~60 findings to ~45 in a summarising step and lost criticals. The workers return their findings as JSONL text and hold no tool that could append; the orchestrator appends each line mechanically, as each worker returns.
 - **Ids must be unique across the run** — prefixes keep lenses disjoint; let each subagent number from 001 within its prefix.
 - **Synthesis ordering is hard:** `soc2-compliance` runs after the atomic lenses (it reads the ledger). `adversary-emulation` runs **only after Stage 3–4 reconciliation is frozen** — hand it the reconciled, verified finding set, never the raw ledger. The harness hard-fails chains that reference dropped/merged ids, so running it early wastes the whole pass.
 
-Stage 3 (merge) and Stage 4 (adversarial verification) want fresh eyes: a verifier subagent per critical/high finding, prompted to *disprove* it against the actual code, returning the structured verdict (status + evidence quote + note). Reasoning-typed findings get their inference attacked, not just their citation. Record verdicts into the findings; move refuted ones to `dropped` with reasons.
+Stage 3 (merge) and Stage 4 (adversarial verification) want fresh eyes: a `seatrial-verifier` subagent per critical/high finding, prompted to *disprove* it against the actual code, returning the structured verdict (status + evidence quote + note). Reasoning-typed findings get their inference attacked, not just their citation. Record verdicts into the findings; move refuted ones to `dropped` with reasons. The verifier returns its verdict as JSON text; the orchestrator does the recording.
+
+### What the read-only workers cover, and what they do not
+
+| Limit | State |
+|---|---|
+| A lens or verifier worker changing the target, the ledger, `report.json` or the evidence directory | Held on a host that loads the definitions: a worker spawned as `seatrial-lens` or `seatrial-verifier` has no `Edit`, `Write` or `Bash` tool. Claude Code's documentation says the allowlist shuts out MCP tools as well; no run for this guide had an MCP server connected. |
+| The orchestrator changing any of them | Not held. It keeps a shell and write tools for the whole run and is bound to report mode by instruction, as before. |
+| A host that does not read `.claude/agents/`, or an orchestrator that spawns a general-purpose worker | Not held. Either can give the worker a shell and write tools. The orchestrator is told to record this in the report's `limitations`, and nothing checks that it did. |
+| A worker reading what it should not | Not held. A worker can read any file the session can, the evidence directory included. |
+
+To see which worker ran, look in the session's transcript directory. Claude Code writes one transcript per worker under `subagents/`, with an `agent-<id>.meta.json` beside it whose `agentType` reads `seatrial-lens` or `seatrial-verifier`. Any other value is a different worker. That layout was seen on 2.1.333; it is the host's and can change.
+
+A post-run check of those transcripts for a write into the target is planned and not built. Until it exists, run `git status` and `git diff` in the target after the audit.
+
+The restriction has a cost. A worker cannot try a probe or run a search, so anything that must run goes through the orchestrator, one round trip each, and a check that needs a command comes back as blocked.
 
 ## 4. Budgeting and staging — decide before you start
 
@@ -113,7 +131,7 @@ Before starting an audit, follow `skills/production-audit/references/evidence-as
 
 ## Recording observations
 
-Record an observation when a quotation cannot settle a claim: a search for the guard an absence finding says is missing, or a probe for behaviour at run time. The controller runs `observe.mjs <repo> <evidence-dir> <spec.json>`; workers write the specification and probe files and never the evidence directory. Keep specifications outside the audited repository. A file written inside it changes the inventory and the tool refuses to record.
+Record an observation when a quotation cannot settle a claim: a search for the guard an absence finding says is missing, or a probe for behaviour at run time. The controller runs `observe.mjs <repo> <evidence-dir> <spec.json>`. A worker drafts the specification and the probe files and returns them as text; the controller saves them as returned and runs the tool. Workers never write the evidence directory, and as `seatrial-lens` or `seatrial-verifier` they cannot. Keep specifications outside the audited repository. A file written inside it changes the inventory and the tool refuses to record.
 
 Decide before the audit whether the target may be executed in this environment. Probes run target code in a temporary copy with a scrubbed environment and no network block. If the answer is no, record `unavailable` with the reason and keep the finding on `source-quote`.
 

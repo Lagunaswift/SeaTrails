@@ -117,6 +117,12 @@ stripe-best-practices, saas-production-security, ui-ux-pro-max.
 
 34 skills total (21 lenses + 1 orchestrator + 12 craft).
 
+**Two worker definitions** (`agents/`, installed to `.claude/agents/`). The orchestrator
+spawns each lens and each verification as a Claude Code subagent that holds `Read`,
+`Grep` and `Glob` and no other tool, so on a host that loads the definitions those
+workers cannot edit code or run a command. The orchestrator keeps its own tools and is
+held to report mode by instruction.
+
 `ui-ux-pro-max` is a data-driven design intelligence toolkit with searchable
 CSV databases (161 color palettes, 57 font pairings, 67+ UI styles, 25 chart
 types, 99 UX guidelines) and a BM25 search engine that generates complete
