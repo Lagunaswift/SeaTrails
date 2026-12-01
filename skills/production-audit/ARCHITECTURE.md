@@ -141,6 +141,8 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
  scripts/observation.mjs   or a probe run in a temporary copy with an optional control change. The gate
                            replays searches, re-derives probe results and checks each finding's
                            verification.basis against the records (references/observation-contract.md).
+                           A probe runs only under the operator's SEATRIAL_ALLOW_PROBES; without it the
+                           tool refuses before anything executes.
 
  scripts/export-findings.mjs → gated, sealed findings bundle for another tool
                              (references/findings-interchange.md).

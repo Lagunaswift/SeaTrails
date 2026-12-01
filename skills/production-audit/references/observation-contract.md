@@ -30,6 +30,20 @@ node .claude/skills/production-audit/scripts/observe.mjs <repo> <evidence-dir> <
 
 Common specification fields: `kind` (`search` or `execution`), `actor`, `subject`, `claim`, `targets`. The first three are single lines (100, 100 and 500 characters); they are printed in the report. The subject is the ledger finding id the observation tests, a website topic or feature id, or a label such as `exploratory`. Targets are inventoried files the observation concerns. Ids are assigned in order: `OBS-001`, `OBS-002`.
 
+### Who decides that a probe runs
+
+Executing the target is the operator's decision, made before the session starts. The tool holds it as an allow: the environment variable `SEATRIAL_ALLOW_PROBES`, set to the absolute path of the audited repository or of a directory above it, in the environment that starts the session.
+
+```bash
+SEATRIAL_ALLOW_PROBES=/path/to/target claude
+```
+
+With no allow, an empty one, a relative path, a path that names no directory, or a directory that does not hold the repository, `observe.mjs` refuses an execution specification with exit 2 and a line on stderr that begins `probe refused:`. The refusal comes after the specification validates and before a probe file is read or a snapshot copied: nothing executes and nothing is recorded. `observe()` in `observation.mjs` reads the allow, so a caller that imports the module meets the same refusal. A search and an `unavailable` record execute nothing and need no allow. The tool never prompts and never reads stdin. Paths are compared after symlinks are resolved, so a directory reached through a link is the directory it points to.
+
+An executed probe's printed line carries `approval: { "source": "SEATRIAL_ALLOW_PROBES", "value": <the directory as set> }`, for the session transcript. The observation record does not hold it and the gate does not read it; `audit-transcript.mjs` does (`ledger-and-reconciliation.md`, "The boundaries of a session"). The probe's own environment is scrubbed and does not receive the variable.
+
+What the allow stops: a probe in a session the operator started without it, and a probe against a repository outside the directory it names, so an allow left over from one target does not approve another. What it does not stop: an agent that holds a shell can set the variable. Claude Code 2.1.333 keeps no shell export from one call to the next, so the agent has to set it in the command that runs the tool, or in a file that command reads. The transcript audit reports the first as an allow the session set. The second, and an allow put in the host's settings, it does not see. Nothing here prevents a probe the session approved itself; the first kind is found after the run. A `seatrial-lens` or `seatrial-verifier` worker holds no shell and cannot run the tool. To run the suite's own tests, or the base branch's through `check-diff.mjs`, an operator who accepts that those tests execute their fixture probes sets the allow to the system's temporary directory.
+
 ### Search
 
 ```json
@@ -112,7 +126,7 @@ The gate replays searches and re-hashes artefacts. It never executes a probe.
 ## Limits
 
 - The tool is not a sandbox. It scrubs the environment and isolates the file tree; it does not block the network or contain a hostile target. Run probes only where executing the target is acceptable, never against a production service, real accounts or paid APIs.
-- The decision to execute is the operator's and no record holds it: not the specification, not the observation record, not the tool. After the run `audit-transcript.mjs` lists every probe this tool executed and every command that ran target code without it, each marked "approval not established" (`ledger-and-reconciliation.md`, "The boundaries of a session"). The list says what ran. It cannot say it was allowed.
+- The decision to execute is held by an environment variable, which anyone with a shell in the session can set ("Who decides that a probe runs"). The observation record does not hold it. After the run `audit-transcript.mjs` lists every probe this tool executed with the allow it printed, and every command that ran target code without the tool, with no allow (`ledger-and-reconciliation.md`, "The boundaries of a session"). The list says what ran and under what allow. It cannot say the operator set it.
 - Hash chains detect change relative to the declared head. An actor who can rewrite the whole evidence directory can forge a consistent one, and one who can delete the last record and its store can hide it, because the head is declared by the report. Controller isolation is still required; a controller that wants more keeps each head outside the directory.
 - The before-and-after comparison covers tracked files. A probe can write to linked directories and to any other path its user can reach.
 - A probe that keeps state outside its working directory and counts its runs can still fake a control one time in two. The repeat run and the hidden order make that unreliable, not impossible. The reviewer reads the probe.
