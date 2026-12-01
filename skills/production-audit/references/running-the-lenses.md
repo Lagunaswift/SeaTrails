@@ -10,11 +10,29 @@ Before running any lens, the orchestrator (or each subagent if running in parall
 2. **Read the backing skill file.** Every lens now has a dedicated `SKILL.md` (the 19 atomic lenses — code-audit, ai-saas-security, scaling-audit, release-and-ops, data-privacy, frontend-robustness, performance, accessibility, email-deliverability, seo-discoverability, mobile-and-responsive, analytics-and-instrumentation, internationalisation, anti-slop-writing, code-quality, dependency-audit, infrastructure-config, impeccable-audit, taste-audit — plus the 2 synthesis lenses, soc2-compliance and adversary-emulation). Read that file and follow its methodology — its passes, priorities, severity guidance, and overlap notes. Do not approximate or guess what a skill covers; the skill is the authority on its own method.
 3. **Read the lens's reference files.** Each rich skill has a `references/` directory (6–7 files) that expand its passes. Read the ones relevant to the surfaces present. The registry lists them per lens.
 4. **Synthesis lenses read the ledger — but adversary-emulation reads the *reconciled* one.** soc2-compliance runs after the atomic lenses and takes `raw-findings.jsonl` as its primary input. **adversary-emulation** runs after Stages 3–4 (merge + verification) and takes the **reconciled, verified** finding set as input — not the raw pre-reconciliation ledger. Chains must only reference findings that survived reconciliation; the harness hard-fails any chain whose component id was dropped or merged away (see `ledger-and-reconciliation.md`). Give the adversary-emulation subagent the reconciled findings, not the raw ledger.
-5. **When spawning subagents**, include the skill-loading instruction in the subagent prompt. Tell the subagent: "Read `.claude/skills/{skill-name}/SKILL.md` and its references before starting. Follow its passes in order, adapted to the detected stack (`stack-adaptation.md`). Emit findings in the canonical schema (`finding-schema.md`) — that schema **overrides** any output format the backing skill describes."
+5. **Spawn each lens as the subagent `seatrial-lens`, by that name**, and include the skill-loading instruction in its prompt. Tell the subagent: "Read `.claude/skills/{skill-name}/SKILL.md` and its references before starting. Follow its passes in order, adapted to the detected stack (`stack-adaptation.md`). Emit findings in the canonical schema (`finding-schema.md`) — that schema **overrides** any output format the backing skill describes." The definition (`.claude/agents/seatrial-lens.md`) says the same and fixes the reply format; the sentence stays in the prompt because a host that did not load the definition gives the worker nothing else. Add what only you know: the lens, the audit directory, the stack profile, the areas and files assigned, the shared product context and, for a synthesis lens, where its input is.
 
 The skill-loading protocol is not optional. A subagent that "runs a security pass" without reading `code-audit/SKILL.md` and its 11 sub-skill references will produce shallow, incomplete findings. The skills encode what to look for, where, and how to calibrate severity — they are the difference between an audit and a grep.
 
 For design lenses, load `design-review-context.md` once and share the established brief and evidence limits. Run both where applicable, but merge independently found duplicates by root cause. Source-only review is not a rendered or interactive test. Keep upstream editing/setup commands outside audit scope.
+
+## The worker reads; the orchestrator writes and runs
+
+`seatrial-lens` holds `Read`, `Grep` and `Glob`. It cannot append to a file, create one or run a command, so every step of this stage that does one of those is the orchestrator's:
+
+| Step | Who does it |
+|---|---|
+| Read the lens skill, its references and the target's source | The worker |
+| Return findings as JSONL text, one schema record per line, with a coverage record | The worker |
+| Append each returned line to `raw-findings.jsonl` | The orchestrator, as each worker returns |
+| Run `capture-source.mjs` and pass on the bytes it delivers | The orchestrator (`evidence-assurance.md`) |
+| Save an observation specification and its probe files; run `observe.mjs` | The orchestrator (`observation-contract.md`) |
+| Write the coverage rows and the roll-call | The orchestrator, from each worker's coverage record |
+| A check that needs a command, a build or a browser | Nobody inside the worker. It comes back under `blocked`; record it as a gap, or settle it with an observation you run |
+
+The worker's reply is the only copy of its findings until you append them. Append before you read on, before you spawn the next batch and before you write any note about what the lens found. A worker cut off before it replies has returned nothing: run the lens again or defer it.
+
+The restriction binds where the host loads `.claude/agents/` and you spawn by name. Where it does not (the definitions were not installed, the host has no named subagents, or a general-purpose worker was spawned), the worker may hold a shell and write tools, and report mode rests on this instruction alone. Say so in the report's `limitations`.
 
 ## Run each lens under its own discipline
 
@@ -64,22 +82,22 @@ becomes the schema record:
   "added_post_verification": false }
 ```
 
-Note the lifts: 2-digit `SCALE-3` → 3-digit `SCALE-003` (the harness requires ≥3 digits and the prefix must match the lens — see the prefix table in `finding-schema.md`); free-text location → structured `location`; bare "High" → `severity` + an empty `verification` block to be filled in Stage 4; plus `lens`, `category`, `confidence_type`. Whoever appends to the ledger (the subagent if it returns schema JSON, else the orchestrator transforming the subagent's output) does this lift — and because the harness validates every ledger record, a missed lift surfaces as a hard failure, not silent drift.
+Note the lifts: 2-digit `SCALE-3` → 3-digit `SCALE-003` (the harness requires ≥3 digits and the prefix must match the lens — see the prefix table in `finding-schema.md`); free-text location → structured `location`; bare "High" → `severity` + an empty `verification` block to be filled in Stage 4; plus `lens`, `category`, `confidence_type`. The worker does this lift before it replies: `seatrial-lens` returns schema records and the orchestrator appends them as returned. Where a reply arrived in a looser shape, the orchestrator lifts each item into the schema without dropping or merging any. Because the harness validates every ledger record, a missed lift surfaces as a hard failure, not silent drift.
 
 ## Capture each finding in the canonical schema, append to the ledger
 
 Every finding is recorded in the canonical schema defined in `finding-schema.md` — not an ad-hoc restatement of it. At minimum every finding carries: a schema `id` (lens prefix + 3+ digits), the owning `lens`, the `category`, a `title`, the `location` (file + line), the `issue`, the `consequence`, a preliminary `severity`, the `confidence_type` (factual vs reasoning — this matters for how it's later verified), the `fix`, and an empty `verification` block (filled in Stage 4).
 
-As each lens produces findings, **append them verbatim to `raw-findings.jsonl`** (the ledger — see `ledger-and-reconciliation.md`), one JSON object per line. This append happens as the lens runs, not reconstructed afterward from a summary. When a subagent runs a lens, it returns its findings as structured schema objects and the orchestrator appends them to the ledger **without summarising or dropping any** — summarisation on the way into the ledger is exactly how criticals were lost in past runs. Consolidation is Stage 3's job and it records its decisions as dispositions; it never silently shrinks the set.
+As each lens returns findings, **append them verbatim to `raw-findings.jsonl`** (the ledger — see `ledger-and-reconciliation.md`), one JSON object per line. This append happens as each lens returns, not reconstructed afterward from a summary. A lens worker never appends: it returns its findings as structured schema objects, one per line of its `jsonl` block, and the orchestrator appends them to the ledger **without summarising or dropping any** — summarisation on the way into the ledger is exactly how criticals were lost in past runs. Consolidation is Stage 3's job and it records its decisions as dispositions; it never silently shrinks the set.
 
 Keep findings atomic, one issue per finding, so they can be merged, verified, and ranked individually. A finding that bundles three separate issues cannot be cleanly deduplicated or severity-rated.
 
 ## Roll-call: confirm every selected lens actually ran
 
-Before leaving Stage 2, do a roll-call against the lens set chosen in Stage 1: for each selected lens, confirm it ran and wrote findings (or explicitly wrote zero with a note on why). A lens that was selected but never ran is a silent coverage hole — the worst kind, because the report implies it was covered. Record per-lens status in the coverage matrix (`coverage-matrix.md`). A lens producing zero findings is a valid, reportable result ("ran, found nothing"); a lens that never ran is a gap that must be named.
+Before leaving Stage 2, do a roll-call against the lens set chosen in Stage 1: for each selected lens, confirm it ran and returned findings (or explicitly returned none with a note on why). A lens that was selected but never ran is a silent coverage hole — the worst kind, because the report implies it was covered. Record per-lens status in the coverage matrix (`coverage-matrix.md`). A lens producing zero findings is a valid, reportable result ("ran, found nothing"); a lens that never ran is a gap that must be named.
 
 ## Run report mode throughout
-No code changes at this stage (or any stage; fixing is a separate phase). The lenses are run in assessment mode, producing findings, not edits. This keeps the audit non-destructive and lets the user choose what to fix, in what order, after seeing the whole picture.
+No code changes at this stage (or any stage; fixing is a separate phase). The lenses are run in assessment mode, producing findings, not edits. A worker spawned as `seatrial-lens` holds no tool that could make one. This keeps the audit non-destructive and lets the user choose what to fix, in what order, after seeing the whole picture.
 
 ## What to produce from this stage
 The `raw-findings.jsonl` ledger: every finding from every lens, in the canonical schema, one per line, appended as the lenses ran. Each is tagged with its owning lens, cited to file:line, with a preliminary severity, a confidence_type, and a fix. This is the unconsolidated input to Stage 3 (merge) and Stage 4 (verify). It will be longer and rougher than the final report, that is expected; the consolidation stages turn it into the deliverable — operating *on* the ledger and recording dispositions, never silently shrinking it. Plus the coverage matrix roll-call confirming which selected lenses actually ran.
@@ -93,3 +111,5 @@ The file:line citations enable Stage 4's verification. The per-finding lens tags
 ## Captured evidence for new audits
 
 Follow `evidence-assurance.md` for source delivery receipts, exact quotation checks, finding-bound independent review records and the combined delivery gate. Coverage counts come from captured deliveries. Semantic support remains a review judgement and must include counterevidence.
+
+The orchestrator runs every capture call; a worker cannot. A file the worker opened with its own `Read` has no receipt and is not a delivery, whatever the worker's coverage record says. `evidence-assurance.md` states what to do with one.

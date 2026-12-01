@@ -44,6 +44,8 @@ How the production-audit orchestrator is wired: the pipeline, every lens, the ma
 
 **Honest boundary:** Stages 0–5 are executed by an *agent* (discipline). The two scripts machine-*gate* and machine-*render* the result — they don't run the audit. There is no single end-to-end command; the agent walks the stages, the scripts validate and render the artifacts it writes.
 
+**Who holds which tools:** the orchestrator spawns Stage 2 lenses as the subagent `seatrial-lens` and Stage 4 verifications as `seatrial-verifier`. Both are defined in `.claude/agents/` with `Read`, `Grep` and `Glob` only. They return findings and verdicts as text; the orchestrator appends to the ledger, writes `report.json` and runs every script. The restriction is the host's to enforce: it holds where Claude Code loads the definitions and the orchestrator spawns by name (ADR 0020).
+
 ---
 
 ## The lenses (21)
@@ -202,6 +204,10 @@ Every skill participates in an audit run or in the fix phase that follows it.
     ├── run-tests.mjs               regression suite (every closed bypass, incl. chain root-cause + data-class duty)
     ├── mutate-gate.mjs, mutation-survivors.json, test-mutate.mjs   mutation check, its survivor record, its self-test
     └── fixtures/{pass,fail,observation}/   worked examples (a valid audit, a broken one, a web journey probe)
+
+.claude/agents/
+├── seatrial-lens.md                 Stage 2 worker: one lens, read tools only, returns findings as JSONL text
+└── seatrial-verifier.md             Stage 4 worker: read tools only, returns verdicts as JSON text
 ```
 
 

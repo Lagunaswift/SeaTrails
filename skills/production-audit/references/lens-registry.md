@@ -10,9 +10,9 @@ The orchestrator **must** consult this registry when spawning subagents. A subag
 
 When running a lens (Stage 2), the orchestrator should:
 1. Look up the lens here; note its backing skill, prefix, and priority.
-2. Tell the subagent to read the backing `SKILL.md` and its references before starting.
+2. Spawn the lens as the subagent `seatrial-lens` (`running-the-lenses.md`) and tell it to read the backing `SKILL.md` and its references before starting.
 3. Tell the subagent to follow that skill's passes, **adapted to the detected stack** (`stack-adaptation.md`).
-4. Collect findings in the **canonical schema** (`finding-schema.md`), using the lens's id prefix, and append them to the `raw-findings.jsonl` ledger (`ledger-and-reconciliation.md`). The schema **overrides** any "standard format" or "prioritised report" output instruction in the backing skill — see `running-the-lenses.md`.
+4. Collect the findings the subagent returns in the **canonical schema** (`finding-schema.md`), using the lens's id prefix, and append them yourself to the `raw-findings.jsonl` ledger (`ledger-and-reconciliation.md`). The schema **overrides** any "standard format" or "prioritised report" output instruction in the backing skill — see `running-the-lenses.md`.
 
 ## Two phases: atomic lenses, then synthesis lenses
 

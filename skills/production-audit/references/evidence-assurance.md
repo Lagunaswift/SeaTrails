@@ -8,6 +8,8 @@ The controller owns the evidence directory and assigns stable worker identities.
 
 The CLI does **not** provision OS isolation, authenticate agent identities or sign receipts. Hash chains detect changed, missing or reordered records relative to the supplied head; an actor who can rewrite every artifact can forge them. Configure your executor's write permissions before claiming independent observation. This is an adapter protocol for an orchestrator, not a security sandbox.
 
+On Claude Code the workers are the subagents `seatrial-lens` and `seatrial-verifier`, defined in `.claude/agents/` with `Read`, `Grep` and `Glob` and no other tool. On a host that loads those definitions, a worker spawned by name cannot write the manifest, the receipt log or a review record, and cannot run `capture-source.mjs` or `observe.mjs`. That removes the workers' write access and nothing more. The controller holds a shell and is not isolated by it. A worker can still read any path it can reach, another worker's review included, so keep the evidence directory outside the repository and out of the prompts. On a host that does not load the definitions, or when some other worker is spawned, the restriction is absent and this paragraph describes an instruction.
+
 A delivery receipt proves that the capture tool supplied a whole file to its caller. It cannot prove the recipient understood it. An exact quotation proves text alignment. Its relevance to a defect is a separate review judgement, with counterevidence and preconditions recorded for inspection. A supported review is not a mathematical proof. Reproduce runtime claims where practical and retain the command, output and source revision in the review rationale; the gate never executes report-supplied code.
 
 ## Capture before auditing
@@ -22,7 +24,9 @@ Use a stable Git working tree and the repository root. The manifest inventories 
 
 Before the first read, the controller may add `exclusions: [{file, reason}]` to `manifest.json`. The exclusion must name an inventoried file and have a reason; all exclusions appear in the report. Do not change the manifest after capture starts. Any changed tracked file, new tracked file, removed file or altered manifest invalidates the run. Restart capture against the new snapshot.
 
-`read` writes source bytes to stdout and a receipt to stderr, then appends that receipt to `reads.jsonl`. Route stdout to the specified worker. An I/O failure must abort the controller run. Do not truncate large files in transit and then count them as delivered. Chunked or binary-tool capture is not supported by this first version.
+`read` writes source bytes to stdout and a receipt to stderr, then appends that receipt to `reads.jsonl`. Route stdout to the specified worker: in its prompt, or as a copy saved outside the audited repository that the worker is told to read. A read-only worker cannot make the call itself. An I/O failure must abort the controller run. Do not truncate large files in transit and then count them as delivered. Chunked or binary-tool capture is not supported by this first version.
+
+A worker's own `Read` of the target writes no receipt. A file a worker opened that way is not a delivery: it adds nothing to `coverage.files_examined` or to the lens's matrix `files`, whatever the worker's coverage record lists. To count it, capture it and deliver it to that worker, then let the worker confirm or revise what it found there. Never run a capture whose output reaches no worker in order to obtain the receipt: that records a delivery that did not happen.
 
 Set these fields in the final report:
 

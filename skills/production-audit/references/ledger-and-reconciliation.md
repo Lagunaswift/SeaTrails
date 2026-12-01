@@ -16,7 +16,7 @@ A finding that is in none of these three is a **lost finding** — the failure m
 
 As each lens runs (Stage 2), append every finding it produces to `raw-findings.jsonl`, one JSON object per line, conforming to `finding-schema.md`. Append-only: never edit or delete a line once written. This file is the ground truth of what was discovered, before any consolidation. It is written *as the lenses run*, not reconstructed afterward from memory or from a summarised hand-off — that reconstruction step is exactly where findings were lost before.
 
-When subagents run the lenses, each subagent returns its findings as structured data (the schema), and the orchestrator appends them verbatim to the ledger. The orchestrator must not summarise, paraphrase, or "consolidate for brevity" on the way into the ledger. Consolidation is Stage 3's job and it operates *on* the ledger, recording its decisions as dispositions — it never silently shrinks the set.
+When subagents run the lenses, each subagent returns its findings as structured data (the schema), and the orchestrator appends them verbatim to the ledger. The lens worker is `seatrial-lens`, which holds no write tool: the append is the orchestrator's alone, and the worker's reply is the only copy of a finding until it is made. The orchestrator must not summarise, paraphrase, or "consolidate for brevity" on the way into the ledger. Consolidation is Stage 3's job and it operates *on* the ledger, recording its decisions as dispositions — it never silently shrinks the set.
 
 ## The report file: `report.json`
 

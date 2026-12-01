@@ -20,7 +20,9 @@ Fidelity is declared per probe: `real`, `stubbed` (name every stub in `stubs`) o
 
 ## Recording an observation
 
-The controller runs the tool. Workers write specifications and probes; they do not write to the evidence directory.
+The controller runs the tool. Workers draft specifications and probes and return them as text: `seatrial-lens` and `seatrial-verifier` hold no tool that writes a file or runs a command. The controller saves each specification and its probe files as returned, outside the audited repository, and runs the tool on them. Only the controller writes to the evidence directory.
+
+A worker cannot try a probe before it hands one over, so a probe that errors comes back to the controller, which records the error and may ask a worker for a corrected one. Both records stay: the gate fails a report that leaves out a failed attempt.
 
 ```bash
 node .claude/skills/production-audit/scripts/observe.mjs <repo> <evidence-dir> <spec.json>
