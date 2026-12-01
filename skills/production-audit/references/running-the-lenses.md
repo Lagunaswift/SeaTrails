@@ -24,13 +24,15 @@ For design lenses, load `design-review-context.md` once and share the establishe
 |---|---|
 | Read the lens skill, its references and the target's source | The worker |
 | Return findings as JSONL text, one schema record per line, with a coverage record | The worker |
-| Append each returned line to `raw-findings.jsonl` | The orchestrator, as each worker returns |
+| Append each returned line to `raw-findings.jsonl`, with `>>` | The orchestrator, as each worker returns |
 | Run `capture-source.mjs` and pass on the bytes it delivers | The orchestrator (`evidence-assurance.md`) |
 | Save an observation specification and its probe files; run `observe.mjs` | The orchestrator (`observation-contract.md`) |
 | Write the coverage rows and the roll-call | The orchestrator, from each worker's coverage record |
 | A check that needs a command, a build or a browser | Nobody inside the worker. It comes back under `blocked`; record it as a gap, or settle it with an observation you run |
 
 The worker's reply is the only copy of its findings until you append them. Append before you read on, before you spawn the next batch and before you write any note about what the lens found. A worker cut off before it replies has returned nothing: run the lens again or defer it.
+
+After the run, `audit-transcript.mjs` reads the session transcripts and compares every record a worker returned with the ledger, and it reports any write to the ledger that was not an append (`ledger-and-reconciliation.md`, "The transcript audit"). Create the ledger with `>>` or `Write` and append with `>>`. It matches whole records, so append each line as returned; a reply you rewrote on the way in is listed as altered, and a reply with no `jsonl` block cannot be checked at all.
 
 The restriction binds where the host loads `.claude/agents/` and you spawn by name. Where it does not (the definitions were not installed, the host has no named subagents, or a general-purpose worker was spawned), the worker may hold a shell and write tools, and report mode rests on this instruction alone. Say so in the report's `limitations`.
 

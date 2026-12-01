@@ -44,7 +44,7 @@ How the production-audit orchestrator is wired: the pipeline, every lens, the ma
 
 **Honest boundary:** Stages 0–5 are executed by an *agent* (discipline). The two scripts machine-*gate* and machine-*render* the result — they don't run the audit. There is no single end-to-end command; the agent walks the stages, the scripts validate and render the artifacts it writes.
 
-**Who holds which tools:** the orchestrator spawns Stage 2 lenses as the subagent `seatrial-lens` and Stage 4 verifications as `seatrial-verifier`. Both are defined in `.claude/agents/` with `Read`, `Grep` and `Glob` only. They return findings and verdicts as text; the orchestrator appends to the ledger, writes `report.json` and runs every script. The restriction is the host's to enforce: it holds where Claude Code loads the definitions and the orchestrator spawns by name (ADR 0020).
+**Who holds which tools:** the orchestrator spawns Stage 2 lenses as the subagent `seatrial-lens` and Stage 4 verifications as `seatrial-verifier`. Both are defined in `.claude/agents/` with `Read`, `Grep` and `Glob` only. They return findings and verdicts as text; the orchestrator appends to the ledger, writes `report.json` and runs every script. The restriction is the host's to enforce: it holds where Claude Code loads the definitions and the orchestrator spawns by name (ADR 0020). Whether the orchestrator appended what the workers returned is checked after the run, from the session transcripts, by `audit-transcript.mjs` (ADR 0021).
 
 ---
 
@@ -120,6 +120,13 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
                            failure site) and runs the suites. A removal that flips nothing is a
                            survivor; mutation-survivors.json records each known one with a kind and
                            a reason, and an unrecorded or stale entry fails the run.
+
+ scripts/audit-transcript.mjs → the transcript audit, run after the audit. It reads the session
+                           transcripts the host wrote and reports a finding a worker returned that
+                           the ledger does not hold, and a write to the ledger that was not an
+                           append. The gate takes its output through --transcript-audit; without it
+                           the ledger is taken as given. Unverified (a format it does not know) is
+                           never clean (references/ledger-and-reconciliation.md).
 
  scripts/observe.mjs     → records an observation against the captured snapshot: a replayable search,
  scripts/observation.mjs   or a probe run in a temporary copy with an optional control change. The gate
@@ -203,7 +210,8 @@ Every skill participates in an audit run or in the fix phase that follows it.
     ├── test-assurance.mjs, test-observation.mjs, test-benchmark.mjs   integration suites
     ├── run-tests.mjs               regression suite (every closed bypass, incl. chain root-cause + data-class duty)
     ├── mutate-gate.mjs, mutation-survivors.json, test-mutate.mjs   mutation check, its survivor record, its self-test
-    └── fixtures/{pass,fail,observation}/   worked examples (a valid audit, a broken one, a web journey probe)
+    ├── audit-transcript.mjs, test-transcript.mjs   post-run transcript audit (returned findings against the ledger) and its suite
+    └── fixtures/{pass,fail,observation,transcript}/   worked examples (a valid audit, a broken one, a web journey probe, synthetic sessions)
 
 .claude/agents/
 ├── seatrial-lens.md                 Stage 2 worker: one lens, read tools only, returns findings as JSONL text

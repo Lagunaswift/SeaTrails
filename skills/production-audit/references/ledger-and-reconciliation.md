@@ -99,3 +99,132 @@ The old instruction was "merge and verify without losing findings." That is a re
 ## Disposition identity at the gate
 
 All four declared reconciliation counts are required non-negative integers. Duplicate ids within the raw, reported or dropped collections fail; sets cannot conceal duplicate records. Each merged id has exactly one survivor and exists in the ledger. Dropped ids also exist in the ledger. These identity checks supplement the existing one-state rule and arithmetic; they never permit an unexplained loss or severity downgrade.
+
+## The transcript audit: what the ledger was given
+
+The gate reads the ledger and the report. A finding that never reached the ledger is in neither: the ledger is one line shorter, the report agrees with it and the identity balances. `scripts/fixtures/transcript/lost-finding/` is that case. A worker returned three findings, the orchestrator appended two, and `audit-check.mjs` passes its audit directory.
+
+Claude Code writes every tool call and every worker's reply to a session transcript, in files no worker wrote. `audit-transcript.mjs` reads them after the run and checks two things:
+
+1. Every finding a worker returned is in the ledger and, once `report.json` exists, has a disposition.
+2. Every write to `raw-findings.jsonl` was an append.
+
+```
+node .claude/skills/production-audit/scripts/audit-transcript.mjs \
+  --transcripts <session.jsonl, or the directory that holds it> --audit-dir audit/ --out <file>
+node .claude/skills/production-audit/scripts/audit-check.mjs audit/ --repo . --transcript-audit <file>
+```
+
+The script is told where the transcripts are and does not look for them. Claude Code 2.1.333 kept them under `~/.claude/projects/`, in a directory named after the project path with its slashes turned to dashes. `--transcripts` takes a session file or a directory of them, and may be given more than once for an audit that ran over several sessions. The script reads. The file named by `--out` is the only thing it writes; put it outside the audit directory.
+
+It exits 0 when clean, 1 on a violation and 2 when it could not judge. The third prints as **unverified**. It is exit 2 because a transcript the script cannot read is evidence of nothing, and an audit that could not judge must never be mistaken for one that found nothing. A run that finds a violation and also meets something it cannot read exits 1 and lists both.
+
+### What counts as a finding a worker returned
+
+A worker's reply is read from every place the host stored it; the format section below lists them. In the reply, a finding is one line of a block fenced as `jsonl` that parses to a JSON object with an `id`. That is the reply format `seatrial-lens` is given.
+
+The record is matched whole. Matching by id alone would be wrong: two workers that each numbered from 001 return different records under one id, and the ledger line for one would stand for both. Each returned record claims one ledger line, tried in this order:
+
+| Match | The ledger line | Outcome |
+|---|---|---|
+| `record` | equals the record returned, key order aside | clean |
+| `renumbered` | equals it apart from `id` | clean. The orchestrator may renumber to avoid a clash |
+| `id` | has the same `id` and differs in another field | listed under `altered` with the fields that differ |
+| `text` | has the same title and issue under another `id` | listed under `altered` |
+| none | | **lost**: reported with the record as returned. Exit 1 |
+
+A record two workers returned identically needs one line. A reply you decided not to use still counts: append its findings and drop them with a reason.
+
+`altered` is a warning at the gate. No rule yet says which changes on the way into the ledger are legitimate, so none is refused. One of them matters: a severity lowered between the reply and the ledger shows here and nowhere else, because the gate compares the report with the ledger and never with the reply.
+
+When `report.json` exists, each matched line's disposition is read from it. A returned finding whose ledger line is neither reported, merged nor dropped is listed under `undisposed`, exit 1. The gate's own check finds the same line.
+
+What the script will not treat as "nothing returned":
+
+- A line of the `jsonl` block that does not parse, or has no `id`. Unverified, with the line.
+- A `jsonl` block that is never closed. Unverified: the reply may be cut short.
+- A `seatrial-lens` reply with no `jsonl` block. Unverified, with the reply. `running-the-lenses.md` lets you lift a loose reply into records by hand, and the audit cannot check a lift.
+- A worker of any type but `seatrial-lens` and `seatrial-verifier` that returned no record. Unverified: it may have run a lens.
+- A reply that names a finding id which no record carries and the ledger does not hold. Unverified.
+
+Records in a looser shape are still read: a JSON array in a `json` block, and bare lines that parse to an object with an `id` and a title, issue or severity. A worker cut off before it replied returned nothing, and the output lists it as not finished.
+
+Not read: a finding described only in prose beside a well-formed block.
+
+### Append with `>>`
+
+The audit recognises these writes to the ledger.
+
+| Form | Outcome |
+|---|---|
+| `>>`, `tee -a` | an append. Clean |
+| The first `Write`, where the host's result says it created the file | clean |
+| `Write` where the host's result says it replaced a file, or a second `Write` that creates it | reported |
+| `Edit` | reported |
+| `>`, `>|`, `&>`, `tee` without `-a` | reported |
+| `sed -i`, `perl -i`, `sort -o`, `dd of=` | reported |
+| `mv` naming the ledger, `cp` onto it, `rm`, `unlink`, `shred`, `truncate` | reported |
+| `rm` or `mv` of the ledger's directory | reported |
+| `git checkout`, `restore`, `reset`, `rm`, `mv`, `stash`, `clean` or `apply` naming the ledger | reported |
+| A `Write` or `Edit` the host refused | nothing was written. Clean |
+| `cat`, `wc`, `head`, `tail`, `grep`, `jq`, `sed` without `-i`, `cp` from it, `git add` or `diff`, `touch`, `audit-check.mjs` and the other scripts of this suite, `Read`, `Grep` | a read. Clean |
+| Anything else that names the ledger | **unverified** |
+
+"Anything else" is `python3 fix.py audit/raw-findings.jsonl`, `node -e` with the path in its text, a here-document that names the ledger and is written to another file, a `Write` with no recorded result, and a tool the audit does not know called on the ledger's path. A shell `>` is reported even when it creates the file: the host records whether a `Write` created or replaced, and records nothing of the kind for a redirect. So create the ledger with `>>` or with `Write`, and append with `>>`.
+
+A path names the ledger when its last component is the ledger's file name, or a glob that matches it, and the directory before it, where one is written plainly, has the name of the ledger's directory. Paths are compared by those two names, so transcripts copied to another machine still match, and a `raw-findings.jsonl` in a directory of another name is left alone. A variable set in the same command is followed. Command substitutions are read as commands.
+
+String matching on a command catches a mistake. It does not stop an orchestrator that means to hide a write: a variable set in an earlier call, a script written to disk and run later, `git stash` or `git reset --hard` with no path, and a glob over the directory itself name nothing the audit can match, and pass unseen.
+
+### The output, and what the gate does with it
+
+The output is one JSON object. The gate reads `tool`, `format_version`, `ledger.sha256`, `verdict`, `lost`, `non_append_writes`, `unverified` and `altered`.
+
+| Key | Holds |
+|---|---|
+| `tool`, `format_version` | `"audit-transcript"`, `1` |
+| `verdict`, `exit_code` | `clean` / 0, `violations` / 1, `unverified` / 2 |
+| `claude_code_versions`, `known_versions` | the versions the records name, and the versions the parser accepts |
+| `transcripts` | each file read: path, SHA-256, record count, and for a worker its agent id and type |
+| `ledger`, `report` | path and SHA-256 of each as read; `report` is `null` when there was none |
+| `workers` | each worker: agent id, type, whether it finished, how many replies and records it returned |
+| `returned` | each returned record: id, the workers that returned it, how it matched, the ledger id and line, the disposition |
+| `lost` | each returned record with no ledger line, with `text`: the record as returned |
+| `undisposed`, `altered` | as above |
+| `ledger_writes`, `non_append_writes` | every create, append and rewrite in order, and the rewrites alone, each with the tool, the actor (`main` or an agent id) and the command |
+| `unverified` | each reason the script could not judge, with where and, where there is one, the text |
+
+Given `--transcript-audit <file>`, the gate fails when the file is missing or is not this output; when `ledger.sha256` is not the SHA-256 of the ledger it is gating, which catches an output computed before the ledger changed and one from another audit; for each entry in `lost`, printing the record; for each entry in `non_append_writes`; for each entry in `unverified`; and when `verdict` is not `clean`. It warns for each entry in `altered`. It reads the output only. It never opens a transcript and it runs nothing.
+
+Without the option the gate behaves as it did, and prints `transcripts: not audited`. Absence means not run. `report.json` has no field for the transcript audit and the rendered report does not mention it, so no report can present an unaudited ledger as an audited one.
+
+### Limits
+
+- A hand-written output that carries the right hash and empty lists passes. The gate would have to read the transcripts itself to tell, and it does not.
+- An orchestrator with a shell can edit the transcripts. A read-only worker cannot. This is the forgery limit `evidence-assurance.md` states for the evidence directory, with the same answer: run the audit where the operating system keeps the orchestrator out of those files.
+- The parser accepts one Claude Code version, the one below. Any other is unverified until someone reads real transcripts from it and adds it to `KNOWN_VERSIONS`.
+- A lost finding is found at the end of the run. The cost is a late append and a second verification pass.
+- No full audit has been run under it. It has read synthetic sessions, and real ones only to check that the format parses.
+
+### The transcript format this was written against
+
+Read on 2026-12-01 from eight sessions on one Linux machine, every one written by **Claude Code 2.1.333**: a hosted orchestrating session with nine subagents (`entrypoint` `remote_mobile`), two headless sessions that each spawned `seatrial-lens` and `seatrial-verifier`, and five headless sessions with no subagent (`sdk-cli`). The format is not a documented contract. What follows is what those files held.
+
+**Files.** A session is `<session-id>.jsonl`. Its workers are beside it in `<session-id>/subagents/`: `agent-<agent-id>.jsonl` and `agent-<agent-id>.meta.json`. The meta file names `agentType`, the spawning call's `toolUseId`, `spawnDepth`, and `finished: true` once the worker has ended; a worker cut off by a restart has no `finished` key. The hosted session also held `agent-<id>.prefix.json` files and a `tool-results/` directory, which the audit does not read.
+
+**Records.** One JSON object per line. The `type` values seen: `user`, `assistant`, `attachment`, `system`, `queue-operation`, `last-prompt`, `tools-used`, `atis-latch`, `cost-state`, `ai-title`, `mode`, `agent-setting`, `data-flow-records`, `api-request`, `api-request-shape`, `api-request-blob`. A worker's file held only `user`, `assistant` and `attachment`, plus the request records in the headless sessions. `user`, `assistant`, `attachment`, `system`, `api-request` and `api-request-shape` carry `version`; the rest do not.
+
+**A tool call and its result.** Every `assistant` record holds exactly one content block: `text`, `thinking` or `tool_use`. A call is a `tool_use` block with `id`, `name` and `input`. Its result is a `tool_result` block in a later `user` record, joined by `tool_use_id`; that record's `sourceToolAssistantUUID` is the `uuid` of the record that made the call. The result's `content` is a string for `Bash`, `Read`, `Write` and `Edit`, and an array of text blocks for `Agent`. A refused call has `is_error: true`.
+
+**A worker and its spawn.** The spawn is a call to the tool `Agent` with `subagent_type`, `description` and `prompt`. The worker's records carry `agentId`, `isSidechain: true` and the parent's `sessionId`; the first is a `user` record whose content is the prompt. The meta file's `toolUseId` is the spawning call's id.
+
+**Where the reply is.** It differs by entry point, at one version.
+
+- Headless: the parent's result record for the `Agent` call has `toolUseResult` with `status: "completed"`, `agentId`, `agentType` and `content`. The last text block of `content` equals the worker's last `assistant` text (`stop_reason: "end_turn"`) byte for byte. The `tool_result` text beside it is a wrapped copy, every line indented two spaces under a hand-back header, and is not read.
+- Hosted: the `Agent` call returns `toolUseResult.status: "async_launched"` with the `agentId` and no content, whether or not the call asked for the background. The worker ends with a call to `SubagentHandback` whose `message` is the reply. The parent receives it later, in a `user` record's `origin` or an `attachment` record's `attachment.origin`, which has `kind: "peer"`, `from` (the agent id) and `handbackReportText`.
+
+The audit reads all four copies and uses whichever are present.
+
+**`Write`, `Edit` and the shell.** `Write` takes `file_path` and `content`; `Edit` takes `file_path`, `old_string`, `new_string` and `replace_all`; `Bash` takes `command`. The structured `toolUseResult` is on the orchestrating session's records and absent from a worker's file, so whether a `Write` created a file is read from the result text: "File created successfully at:" against "has been updated successfully". The `command` in the content block is normalised. The host keeps the text the model sent under `wireToolInputs`, and in 346 `Bash` calls that text began with a `cd` to the working directory which `input.command` had lost. The audit reads `input`.
+
+**What was absent, and what varied.** The request records and `data-flow-records` appear only in sessions run with that recording on. `slug` appears after a compaction, which adds a `system` record; the records from before it were still in the file. The orchestrating sessions read here made no `Write` call, so the structured result of a `Write` in a session file was not seen. Not seen at all: a worker spawned by a worker, a resumed worker, `MultiEdit`, `NotebookEdit`, an image in a `user` record, Windows paths, and any version but 2.1.333. A record type or content block outside the lists above makes the audit unverified.
