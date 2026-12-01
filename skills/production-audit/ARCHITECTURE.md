@@ -123,8 +123,11 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
 
  scripts/hooks/hook.mjs  → entry point for Claude Code hooks, for limits that show only in the tool
                            call that breaks them and so never reach the gate. Reads the hook JSON on
-                           stdin, runs the registered rules, fails closed on input it cannot read.
-                           Copying the skills registers no hook: until one is registered, none runs.
+                           stdin and runs the registered rules. It decides nothing unless an audit is
+                           active (a marker file, .seatrial-audit-active.json, in the audit directory);
+                           while one is, it fails closed on input it cannot read and records what each
+                           invocation cost. Copying the skills registers no hook: until one is
+                           registered, none runs.
 
  scripts/render-report.mjs → generates report.md FROM the gated report.json, so the method-line counts
                              a reader trusts are computed from data and cannot diverge. Leads with the
@@ -197,7 +200,7 @@ Every skill participates in an audit run or in the fix phase that follows it.
     ├── observation.mjs, observe.mjs observation records and their gate rules
     ├── export-findings.mjs          gated findings bundle
     ├── benchmark.mjs, benchmark/    detection corpora, scorer, run records
-    ├── hooks/hook.mjs               hook entry point and rule registry (not registered by the install)
+    ├── hooks/hook.mjs               hook entry point and rule registry (not registered by the install; inert without an audit marker)
     ├── test-assurance.mjs, test-observation.mjs, test-benchmark.mjs, test-hooks.mjs   integration suites
     ├── run-tests.mjs               regression suite (every closed bypass, incl. chain root-cause + data-class duty)
     └── fixtures/{pass,fail,observation}/   worked examples (a valid audit, a broken one, a web journey probe)
