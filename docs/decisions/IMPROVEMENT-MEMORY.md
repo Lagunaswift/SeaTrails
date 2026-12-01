@@ -50,6 +50,26 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 
 **Open (found 2026-11-30).** Nothing anchors the ledger before the gate reads it. One script hashes it: `export-findings.mjs` seals `ledger_sha256` into its bundle, after the gate has passed. No script checks that an append left earlier lines intact. A line removed before gating lowers `raw` and leaves the identity balanced. The suite cannot express this attack, because it judges final artefacts.
 
+**A3. A post-run transcript audit: returned findings against the ledger, and writes to the ledger that are not appends**
+- When: 2026-12-01, branch `hooks-audit-run`, written before `audit-transcript.mjs`, its suite or any fixture exists. Read first: the transcripts of seven sessions on this machine, all written by Claude Code 2.1.333 (one hosted orchestrating session with nine subagents, two headless sessions that each spawned `seatrial-lens` and `seatrial-verifier`, and four headless sessions with no subagent), `agents/seatrial-lens.md`, `ledger-and-reconciliation.md` and `checkReconciliation` in the gate.
+- Why: the open note above. The ledger is the gate's ground truth and nothing checks what went into it. A finding a worker returned and the orchestrator never appended lowers `raw` and leaves the identity balanced, so the gate passes. P15 A3 moved the append-only limit from a live hook to a check made after the run on files the host writes, and P15 A4 made the worker's reply the only copy of a finding until the append.
+- Found by reading the transcripts, before the change:
+  - Every record that carries a version says `2.1.333`. Two entry points wrote them, `remote_mobile` (the hosted session) and `sdk-cli` (the headless ones), and they differ in where a worker's reply is stored.
+  - Headless: the parent's tool result for the `Agent` call holds `toolUseResult.content`, whose last text block equals the worker's last assistant text byte for byte. The `tool_result` text beside it is a wrapped copy with every line indented.
+  - Hosted: the `Agent` call returns `async_launched` with no content. The worker ends with a `SubagentHandback` tool call whose `message` is the reply, and the parent receives it later in a record whose `origin.handbackReportText` holds the same text.
+  - In both, a worker's own file is `<session>/subagents/agent-<id>.jsonl` beside an `agent-<id>.meta.json` that names `agentType` and the spawning `toolUseId`.
+  - A worker's file carries no `toolUseResult`, so whether a `Write` created a file or replaced one is told only by the result text ("File created successfully at:" against "has been updated successfully").
+- Expected, stated before the change:
+  - A fixture in which a `seatrial-lens` worker returned three findings and the ledger holds two: the script exits 1 and its output lists the third with the full record as returned. The nearest clean fixture, the same reply with all three lines in the ledger, exits 0. So does one in which the third was appended under a new id.
+  - A ledger replaced through `Write` (the host's result says "updated") and one truncated through a shell `>` are each reported, exit 1. The nearest clean fixtures exit 0: a first `Write` whose result says "created", and `>>`.
+  - A transcript whose records carry a version the parser does not list, a record type it does not list, or a line that is not JSON: exit 2 and the word "unverified", never 0. The same for a `seatrial-lens` reply with no `jsonl` block, a line of the block that does not parse, and a shell command that names the ledger and is neither a recognised append, a recognised read nor a recognised rewrite.
+  - Exit codes follow the house convention: 0 clean, 1 a violation, 2 cannot judge. "Unverified" is 2, because a format the parser cannot read is evidence of nothing.
+  - The gate takes the script's output through a new option. A case that hands it an output listing a lost finding fails today for the wrong reason (the option is unknown, exit 2) and, after the change, exits 1 naming the finding and its text. With no option given, every existing case passes unchanged and the gate prints that the transcripts were not audited.
+  - The output is bound to the ledger by its SHA-256, so an output computed before the ledger changed fails. A hand-written output that carries the right hash passes; the gate cannot tell without reading the transcripts itself, and that limit is stated in place of a claim.
+  - Each refusal added to the gate is killed by a case on the day it lands: `mutate-gate.mjs` ends `0 new`, `0 stale`, with more mutants than 242 and still 118 recorded survivors.
+  - A guess made before any run: the shell forms are where the script will be weakest. It can recognise a redirect, `tee`, `sed -i`, `mv`, `cp`, `rm` and `truncate` by name. A command that reaches the ledger through a variable set elsewhere, a glob or a script file names nothing the script can match, and will pass unseen.
+- Not expected to be shown: a count of lost findings on any real audit. No transcript of a full audit with these workers exists on this machine, and the task starts no new session.
+
 ### P02. Verified without reading
 
 **A1. Evidence standard for "verified"**
