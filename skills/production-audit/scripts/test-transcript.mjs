@@ -873,7 +873,7 @@ try {
     assert.deepEqual(wrote.out.packet.writes_outside.map((w) => w.access), ['write']);
     ok('a write outside the packet is not a read: listed apart, no violation');
     shellUnverified("python3 -c \"print(open('/work/bench/key-a.json').read())\"", /cannot read for paths \(python3/); ok('a command the audit cannot read for paths is unverified, not clean');
-    shellUnverified("node -e \"console.log(require('fs').readdirSync('..'))\"", /program on the command line/); ok('node with its program on the command line is unverified');
+    shellUnverified('node -e "console.log(fs.readdirSync(String.fromCharCode(46, 46)))"', /program on the command line/); ok('node with its program on the command line is unverified');
     shellUnverified('cat $HOME/key.json', /cannot resolve/); ok('a path through a variable the command does not set is unverified');
     const observe = `node ${tools}/observe.mjs ${PACKET} ${tools}/evidence ${tools}/work/spec.json`;
     const probe = packetAudit(packetSession({ bash: observe, stdout: PROBE_RESULT }, { bash: 'node cases/c-0a1b2c3d4e/target.mjs' }), '--packet-also', tools);
