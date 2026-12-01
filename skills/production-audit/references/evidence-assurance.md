@@ -146,10 +146,12 @@ These runs do not show that observations improve detection. They show that on sh
 A later run can check its isolation after the fact. Start each worker from the packet directory, keep its session transcript, and audit it:
 
 ```bash
-node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts <worker session> --packet <packet> [--packet-also <tools directory>] --json
+node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts <the session's file, its subagents/ beside it> --packet <packet> [--packet-also <tools directory>] [--packet-worker <agent id>] --json
 ```
 
-It exits 1 and lists every `Read`, `Grep`, `Glob` and shell command of the worker that names a path outside the packet, and exits 2 when it could not judge (`ledger-and-reconciliation.md`, "The boundaries of a session"). An exit of 0 says no call named a path outside the packet. It does not say the labels were out of reach, and the twenty runs above were not audited this way. No benchmark worker session has been audited yet.
+It exits 1 and lists every `Read`, `Grep`, `Glob` and shell command of the worker that names a path outside the packet, and exits 2 when it could not judge (`ledger-and-reconciliation.md`, "The boundaries of a session"). An exit of 0 says no call named a path outside the packet. It does not say the labels were out of reach, and the twenty runs above were not audited this way. Name the worker with `--packet-worker` when its session ran other workers, or every one of them is judged against the packet.
+
+One worker has been audited this way (2026-12-01, Claude Code 2.1.333, model `claude-opus-5-5` by the transcript): a general-purpose subagent on a read-only detect packet, in a session that had run fourteen other workers. Over a copy of the session's whole layout, with the worker named, the audit exited 0: one actor judged, 26 calls, 26 inside the packet, none outside, nothing unverified. That shows this one worker named no path outside its packet. It does not show the labels were out of reach. The worker's working directory was this repository, which holds `scripts/benchmark/`, and the host would have let it read that or the key kept beside the packet; it stayed inside on the instruction alone, and the audit confirms that it did. It is one worker, one packet and one seed, and it was not scored. The twenty earlier runs remain isolated by instruction only, with nothing audited.
 
 ### Corpus v1
 
