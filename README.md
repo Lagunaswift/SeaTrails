@@ -57,7 +57,7 @@ What it catches:
   ("delve", "game-changer", "experts agree") hard-fail the build. 10 borderline
   terms warn. Plain deterministic code with no model in the loop.
 
-159 adversarial test cases lock the harness. Each is a way a past audit tried to
+168 adversarial test cases lock the harness. Each is a way a past audit tried to
 look clean while hiding something. They are not happy-path tests; they are
 attacks. A few of the actual case names from `run-tests.mjs`:
 
@@ -70,9 +70,9 @@ chain component references a DROPPED (refuted) finding FAILS
 ```
 
 Weakening the harness is meant to flip a test, and CI measures where it does.
-`mutate-gate.mjs` makes 242 single removals from the gate
-(17 whole check functions, 225 failure sites) and runs the suites against each:
-124 flip a test and 118 flip nothing. Each of the 118 is recorded with a reason
+`mutate-gate.mjs` makes 249 single removals from the gate
+(18 whole check functions, 231 failure sites) and runs the suites against each:
+131 flip a test and 118 flip nothing. Each of the 118 is recorded with a reason
 in `mutation-survivors.json` and is a case still to be written. CI fails on a
 survivor that is not recorded, and on a recorded one that a case has since
 locked. On a pull request CI also runs the base branch's suites against the

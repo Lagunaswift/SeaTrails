@@ -25,8 +25,11 @@
 // Pure Node, zero dependencies. Runs in any repo with Node 16+.
 //
 // Usage:
-//   node audit-check.mjs <audit-dir>  [--repo <path>] [--json]
+//   node audit-check.mjs <audit-dir>  [--repo <path>] [--transcript-audit <file>] [--json]
 //   node audit-check.mjs --ledger <path.jsonl> --report <path.json>  [--repo <path>] [--json]
+//
+//   --transcript-audit <file>  the output of audit-transcript.mjs for this ledger.
+//     Without it the transcripts are not audited, and the ledger is taken as given.
 //
 //   <audit-dir> must contain:
 //     raw-findings.jsonl   one finding JSON per line (the pre-merge raw set)
@@ -39,6 +42,7 @@
 // =============================================================================
 
 import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, resolve, relative, isAbsolute, win32 } from 'node:path';
 import process from 'node:process';
 import { checkAssurance } from './assurance.mjs';
@@ -142,7 +146,7 @@ function parseArgs(argv) {
   let positional = null;
   for (let i = 0; i < a.length; i++) {
     if (a[i] === '--json') continue;
-    if (['--ledger', '--report', '--repo', '--assurance'].includes(a[i])) {
+    if (['--ledger', '--report', '--repo', '--assurance', '--transcript-audit'].includes(a[i])) {
       const key = a[i].slice(2);
       if (!a[i + 1] || a[i + 1].startsWith('--')) throw new Error(`${a[i]} requires a path`);
       if (out[key]) throw new Error(`duplicate option ${a[i]}`);
@@ -907,17 +911,46 @@ function checkProse(report) {
   }
 }
 
+// ---- INVARIANT 14: the transcript audit's output, when one is supplied ------
+// audit-transcript.mjs reads the session transcripts after the run and reports
+// what no final artefact shows: a finding a worker returned that never reached
+// the ledger, and a write to the ledger that was not an append. The gate reads
+// that output. It never reads a transcript and it runs nothing. The output is
+// bound to the ledger by SHA-256, so one computed before the ledger changed
+// fails. A hand-written output that carries the right hash is not detected:
+// the gate would have to read the transcripts itself to tell.
+function checkTranscriptAudit(path, ledgerPath) {
+  if (!path) return null;
+  let a = null;
+  try { a = JSON.parse(readFileSync(path, 'utf8')); } catch { /* refused below */ }
+  const lists = ['lost', 'non_append_writes', 'unverified'];
+  if (!a || typeof a !== 'object' || Array.isArray(a) || a.tool !== 'audit-transcript' || a.format_version !== 1
+    || lists.some((k) => !Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object'))) {
+    fail(`transcript audit: ${path} is not an audit-transcript.mjs output of format_version 1`);
+    return { verdict: 'unreadable' };
+  }
+  let actual = null;
+  try { actual = createHash('sha256').update(readFileSync(ledgerPath)).digest('hex'); } catch { /* a missing ledger has already failed */ }
+  if (a.ledger?.sha256 !== actual) fail(`transcript audit: computed for a different ledger (sha256 ${String(a.ledger?.sha256).slice(0, 12)}, this ledger ${String(actual).slice(0, 12)}); it is stale or from another audit, so run audit-transcript.mjs again`);
+  for (const l of a.lost) fail(`transcript audit: finding ${l.id} returned by worker ${l.worker} is not in the ledger — a lost finding. As returned: ${l.text}`);
+  for (const w of a.non_append_writes) fail(`transcript audit: the ledger was written by something that is not an append (${w.form}, by ${w.actor}): ${w.text}`);
+  for (const u of a.unverified) fail(`transcript audit: could not judge — ${u.reason}${u.where ? ` [${u.where}]` : ''}; unverified is not clean`);
+  if (a.verdict !== 'clean' && !(a.lost.length || a.non_append_writes.length || a.unverified.length)) fail(`transcript audit: verdict is "${a.verdict}", not "clean", and no lost finding, ledger write or unverified reason is listed; read the output and run audit-transcript.mjs again`);
+  for (const x of Array.isArray(a.altered) ? a.altered : []) warn(`transcript audit: ${x.id} reached the ledger as ${x.ledger_id} with changed fields (${[].concat(x.differs || []).join(', ')}); the append is meant to be line for line`);
+  return { verdict: a.verdict, lost: a.lost.length, non_append_writes: a.non_append_writes.length, unverified: a.unverified.length };
+}
+
 // ---- run --------------------------------------------------------------------
 let args;
 try { args = parseArgs(process.argv); }
 catch (e) {
   const message = `input: ${e.message}`;
   if (process.argv.includes('--json')) console.log(JSON.stringify({ format_version: 1, ok: false, exit_code: 2, failures: [message], warnings: [] }));
-  else console.error(`${message}\nusage: node audit-check.mjs <audit-dir> | --ledger <f.jsonl> --report <f.json> [--repo <path>] [--json]`);
+  else console.error(`${message}\nusage: node audit-check.mjs <audit-dir> | --ledger <f.jsonl> --report <f.json> [--repo <path>] [--transcript-audit <file>] [--json]`);
   process.exit(2);
 }
 
-let ledger = [], report = null, assurance = null;
+let ledger = [], report = null, assurance = null, transcriptAudit = null;
 try {
 ledger = readLedger(args.ledger);
 report = readReport(args.report);
@@ -944,6 +977,7 @@ checkWebsiteReadiness(report);
 checkRemediationOrder(report);
 checkEvidenceFiles(report, args.repo, ledgerById);
 checkProse(report);
+transcriptAudit = checkTranscriptAudit(args['transcript-audit'], args.ledger);
 if (args.assurance || report?.assurance_version != null) {
   try {
     assurance = checkAssurance(report, ledger, args.repo, args.assurance);
@@ -969,7 +1003,7 @@ if (args.assurance || report?.assurance_version != null) {
 if (args.json) {
   const exitCode = failures.length ? 1 : 0;
   console.log(JSON.stringify({ format_version: 1, ok: exitCode === 0, exit_code: exitCode,
-    failures, warnings, assurance, counts: { raw: ledger.length, reported: report?.findings?.length ?? 0 } }));
+    failures, warnings, assurance, transcript_audit: transcriptAudit, counts: { raw: ledger.length, reported: report?.findings?.length ?? 0 } }));
   process.exit(exitCode);
 }
 const line = '─'.repeat(70);
@@ -978,6 +1012,9 @@ console.log(`production-audit integrity check`);
 console.log(`  ledger:  ${args.ledger}  (${ledger.length} raw findings)`);
 console.log(`  report:  ${args.report}  (${report?.findings?.length ?? 0} reported findings)`);
 if (args.repo) console.log(`  repo:    ${args.repo}  (evidence file verification enabled)`);
+console.log(args['transcript-audit']
+  ? `  transcripts: ${args['transcript-audit']}  (audit-transcript.mjs output, verdict ${transcriptAudit?.verdict ?? 'not read'})`
+  : '  transcripts: not audited (no --transcript-audit given; what the workers returned was not compared with the ledger)');
 console.log(line);
 if (warnings.length) {
   console.log(`\n⚠  ${warnings.length} warning(s):`);

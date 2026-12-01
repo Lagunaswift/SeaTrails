@@ -31,6 +31,7 @@ import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 
@@ -1445,6 +1446,86 @@ cases.push(
   },
 );
 
+// ---- the transcript audit's output, handed to the gate -----------------------
+// A finding a worker returned and the orchestrator never appended is in no
+// final artefact: the ledger is shorter, the report agrees with it and the
+// reconciliation balances. audit-transcript.mjs reads the session transcripts
+// after the run and writes what it found; the gate reads that output through
+// --transcript-audit. With no output given the gate behaves as before. The
+// output is bound to the ledger by SHA-256. test-transcript.mjs runs the two
+// scripts end to end; these cases pin each refusal to its message.
+const ledgerSha = (ledger) => createHash('sha256').update(ledger.map((f) => JSON.stringify(f)).join('\n')).digest('hex');
+const transcriptAudit = (ledger, over = {}) => ({
+  format_version: 1, tool: 'audit-transcript', verdict: 'clean', exit_code: 0,
+  ledger: { path: 'raw-findings.jsonl', sha256: ledgerSha(ledger), lines: ledger.length },
+  returned: [], lost: [], undisposed: [], altered: [], ledger_writes: [], non_append_writes: [], unverified: [], ...over,
+});
+const withTranscriptAudit = (output) => ({
+  setup: (dir) => writeFileSync(join(dir, 'transcript-audit.json'), typeof output === 'string' ? output : JSON.stringify(output)),
+  args: (dir) => ['--transcript-audit', join(dir, 'transcript-audit.json')],
+});
+const AUDITED = single();
+const LOST_TEXT = JSON.stringify(finding({ id: 'SEC-002', title: 'Admin route has no role check', severity: 'critical' }));
+cases.push(
+  {
+    name: 'lost in the hand-off: the transcript audit lists a finding a worker returned that the ledger does not hold FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: ['finding SEC-002 returned by worker a01 is not in the ledger — a lost finding', 'Admin route has no role check'],
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'violations', exit_code: 1,
+      lost: [{ id: 'SEC-002', worker: 'a01', workers: ['a01'], agent_type: 'seatrial-lens', text: LOST_TEXT }] })),
+  },
+  {
+    name: 'transcript audit: clean, and computed for this ledger PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger)),
+  },
+  {
+    name: 'ledger rewritten: the transcript audit lists a write to the ledger that was not an append FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'the ledger was written by something that is not an append (Write over an existing ledger, by main)',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'violations', exit_code: 1,
+      non_append_writes: [{ kind: 'rewrite', form: 'Write over an existing ledger', tool: 'Write', actor: 'main', text: 'audit/raw-findings.jsonl' }] })),
+  },
+  {
+    name: 'transcript audit could not judge (a transcript version it does not know): unverified is not clean FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'could not judge — Claude Code version "2.2.0" is not one the parser knows',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'unverified', exit_code: 2,
+      unverified: [{ reason: 'Claude Code version "2.2.0" is not one the parser knows (2.1.333)', where: 'session.jsonl' }] })),
+  },
+  {
+    name: 'stale transcript audit: computed for a ledger that has since changed FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'computed for a different ledger',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit([...AUDITED.ledger, finding({ id: 'SEC-002' })])),
+  },
+  {
+    name: 'hand-written transcript audit: a file that says "clean" and is not the tool\'s output FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, ...withTranscriptAudit({ verdict: 'clean' }),
+  },
+  {
+    name: 'transcript audit named and absent: a missing output file is not "not run" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, args: (dir) => ['--transcript-audit', join(dir, 'no-such-output.json')],
+  },
+  {
+    name: 'transcript audit not clean: verdict "violations" with no lost finding or ledger write listed (a returned finding had no disposition when it ran) FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'verdict is "violations", not "clean"',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'violations', exit_code: 1,
+      undisposed: [{ id: 'SEC-001', ledger_id: 'SEC-001', ledger_line: 1, worker: 'a01' }] })),
+  },
+  {
+    name: 'transcript audit: a finding altered on the way into the ledger is a warning, and the audit PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, {
+      altered: [{ id: 'SEC-001', ledger_id: 'SEC-001', ledger_line: 1, worker: 'a01', differs: ['fix'], text: LOST_TEXT }] })),
+  },
+);
+
 // ---- run --------------------------------------------------------------------
 let passed = 0, failed = 0;
 for (const c of cases) {
@@ -1458,7 +1539,8 @@ for (const c of cases) {
       writeFileSync(join(dir, 'report.json'), c.rawReport != null ? c.rawReport : JSON.stringify(c.report));
     }
     if (c.setup) c.setup(dir);
-    const argv = [HARNESS, dir, ...(c.repo ? ['--repo', join(dir, c.repo)] : []), ...(c.args || [])];
+    // args may be a function of the case directory, for an option that names a file the case wrote.
+    const argv = [HARNESS, dir, ...(c.repo ? ['--repo', join(dir, c.repo)] : []), ...(typeof c.args === 'function' ? c.args(dir) : c.args || [])];
     const res = spawnSync(process.execPath, argv, { encoding: 'utf8', timeout: 10000 });
     const got = res.status === 0 ? 'pass' : 'fail';
     const exitOk = c.expectExit == null || res.status === c.expectExit;
