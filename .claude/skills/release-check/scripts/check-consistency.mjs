@@ -356,6 +356,47 @@ if (listed.status === 0 && mutantCount) {
   if (Number(flips[1]) !== mutantCount - recorded) fail(`README says ${flips[1]} removals flip a test; mutants minus recorded survivors is ${mutantCount - recorded}`);
 }
 
+// ---- 15. the diff check judges pull requests, and is fed safely -----------------
+// check-diff.mjs runs the base branch's suites against a pull request's scripts
+// and holds three rules about the diff. It binds only if tests.yml runs it with
+// the history it needs and the two values it reads, and the pull request body
+// must reach it through env: interpolated into a command line, that text runs.
+// test-diff.mjs is its self-test and sits outside section 13's directory. This
+// file is read from the head too, so the section catches a step lost by
+// accident, not one removed on purpose (check-diff.mjs states that limit).
+const diffTool = '.claude/skills/release-check/scripts/check-diff.mjs';
+const diffTest = '.claude/skills/release-check/scripts/test-diff.mjs';
+if (!existsSync(join(ROOT, diffTool))) anchorFail(diffTool);
+if (!existsSync(join(ROOT, diffTest))) fail(`${diffTool} has no self-test: ${diffTest} is missing`);
+else if (!ciSteps.has(diffTest)) fail(`${diffTest} is the diff check's self-test and .github/workflows/tests.yml does not run it — add a "run: node ${diffTest}" step`);
+const wfLines = workflowSrc.split('\n');
+const jobsAt = wfLines.findIndex((l) => /^jobs:\s*$/.test(l));
+if (jobsAt < 0) anchorFail('"jobs:" in .github/workflows/tests.yml');
+const jobs = [];
+for (const l of wfLines.slice(jobsAt + 1)) {
+  if (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(l)) jobs.push([]);
+  if (jobs.length) jobs[jobs.length - 1].push(l);
+}
+const diffJob = jobs.map((j) => j.join('\n')).find((j) => new RegExp(`^\\s*run:\\s*node\\s+${diffTool.replace(/[.]/g, '\\.')}\\s*$`, 'm').test(j));
+if (!diffJob) fail(`${diffTool} judges a pull request by the base branch's cases and .github/workflows/tests.yml does not run it — add a "run: node ${diffTool}" step`);
+else {
+  if (!/^\s*fetch-depth:\s*0\s*$/m.test(diffJob)) fail(`the job that runs ${diffTool} checks out without "fetch-depth: 0": the base commit will be missing and the script will exit 2`);
+  for (const [name, value] of [['SEATRIAL_DIFF_BASE', 'github.event.pull_request.base.sha'], ['SEATRIAL_PR_BODY', 'github.event.pull_request.body']]) {
+    if (!diffJob.split('\n').some((l) => l.trim() === `${name}: \${{ ${value} }}`)) fail(`the job that runs ${diffTool} does not set "${name}: \${{ ${value} }}" in env: the script would find nothing to compare, or no declarations`);
+  }
+}
+if (!/^\s{2}pull_request:\s*$/m.test(workflowSrc)) fail('.github/workflows/tests.yml no longer runs on pull_request: the diff check has nothing to judge');
+if (/^\s*pull_request_target\b/m.test(workflowSrc)) fail('.github/workflows/tests.yml uses pull_request_target: it runs with write access on code from a fork');
+for (let i = 0; i < wfLines.length; i++) {
+  const m = wfLines[i].match(/^(\s*(?:-\s+)?)run:\s*(.*)$/);
+  if (!m) continue;
+  const block = [m[2]];
+  if (/^[|>][+-]?\d*\s*$/.test(m[2])) {
+    for (let j = i + 1; j < wfLines.length && (!wfLines[j].trim() || wfLines[j].match(/^\s*/)[0].length > m[1].length); j++) block.push(wfLines[j]);
+  }
+  if (block.some((l) => l.includes('${{'))) fail(`.github/workflows/tests.yml line ${i + 1}: a run command interpolates a \${{ }} expression — pass the value through env, where it cannot become shell syntax`);
+}
+
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);
 console.log(line);

@@ -3,6 +3,14 @@
 # and only as far as the mutation job shows: it removes each refusal from the
 # gate in turn and fails on a removal that flips nothing and is not recorded.
 # It is a separate job so the suites report without waiting for it.
+#
+# The diff job judges a pull request by the base branch's cases: it runs the
+# base's suites against the head's scripts and holds three rules about the diff
+# (check-diff.mjs states them). The base sha and the pull request body reach the
+# script through env, never through a command line, because the body is text an
+# outsider controls. On a push both are empty and the script says there is
+# nothing to compare. This workflow is read from the head, so a pull request
+# that edits it can remove the job; only a required status check prevents that.
 name: tests
 on:
   push:
@@ -25,6 +33,8 @@ jobs:
         run: node skills/production-audit/scripts/test-benchmark.mjs
       - name: Mutation check, checked on scratch gates
         run: node skills/production-audit/scripts/test-mutate.mjs
+      - name: Diff check, checked on scratch repositories
+        run: node .claude/skills/release-check/scripts/test-diff.mjs
       - name: Repo consistency check (registration-point drift)
         run: node .claude/skills/release-check/scripts/check-consistency.mjs
   mutation:
@@ -36,3 +46,17 @@ jobs:
           node-version: '20'
       - name: Mutation check (each refusal removed in turn; fails on an unrecorded survivor)
         run: node skills/production-audit/scripts/mutate-gate.mjs
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Base-branch suites and diff rules (pull requests; nothing to compare on a push)
+        env:
+          SEATRIAL_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          SEATRIAL_PR_BODY: ${{ github.event.pull_request.body }}
+        run: node .claude/skills/release-check/scripts/check-diff.mjs
