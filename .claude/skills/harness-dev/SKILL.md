@@ -15,7 +15,7 @@ The harness is the audit's trust anchor: `README.md` publicly claims that weaken
    - run the suite and watch that case fail (the harness passed what it shouldn't — you've proven the gap exists);
    - close the gap in `audit-check.mjs`, minimally;
    - run the suite: everything green. The bypass is now locked forever.
-3. **Deleting or loosening an existing case is treated as an attempted bypass** unless the PR argues otherwise in so many words. Cases are a catalogue of real, historical cheats.
+3. **Deleting or loosening an existing case is treated as an attempted bypass** unless the PR argues otherwise in so many words. Cases are a catalogue of real, historical cheats. On a pull request CI holds this: `check-diff.mjs` runs the base branch's suites and fixtures against your scripts and compares the cases each side lists. The words it accepts are a `Case-change:` line naming the case (`release-check`, section 2).
 4. **Zero dependencies, Node 16+.** No imports beyond `node:` builtins. The scripts run bare in any target repo (ADR 0002). No package.json, ever.
 5. **Pair every FAIL with its nearest legitimate PASS.** The boundary cases are the suite's best content — e.g. design-aesthetic at high fails *and* a high interaction failure via the UX lens passes. A check without its boundary case will over-fire one day and someone will "fix" it by weakening it.
 
@@ -47,7 +47,7 @@ How to read a survivor:
 - `no suite trips it`: no case sends the input the rule rejects. Write the failing case and its nearest pass. Where the record's reason says another refusal rejects the same input, the case needs `failureIncludes`, or it will trip the rule without depending on it.
 - `tripped by <suite>, and no result depends on it`: a case reaches the rule and still fails without it. Either the case carries a second defect (several chain cases have no `remediation_order`, and that check rejects them), or another refusal rejects every input this one does. Pin the case to its message with `failureIncludes`, or add a case that breaks this rule alone.
 
-How to record one, when its case is not being written in the same change: add `{ "file", "in", "site", "kind", "reason" }` to `mutation-survivors.json`, copying `in` and `site` from `node skills/production-audit/scripts/mutate-gate.mjs --list`. The kind is `unlocked` (no suite trips it), `shadowed` (a suite trips it; name the case and what else rejects it) or `unreachable` (no suite trips it, and the reason argues that no input can). The reason says what no case does, in a sentence a reviewer can check against the suite. A recorded survivor is a debt with a name on it: 118 are recorded at 2026-12-01, none of them `unreachable`, and `docs/HANDOVER.md` lists them as follow-up tasks.
+How to record one, when its case is not being written in the same change: add `{ "file", "in", "site", "kind", "reason" }` to `mutation-survivors.json`, copying `in` and `site` from `node skills/production-audit/scripts/mutate-gate.mjs --list`. On a pull request an added entry fails `check-diff.mjs` until the body carries the `Case-change: survivor …` line it prints; a deleted entry needs nothing. The kind is `unlocked` (no suite trips it), `shadowed` (a suite trips it; name the case and what else rejects it) or `unreachable` (no suite trips it, and the reason argues that no input can). The reason says what no case does, in a sentence a reviewer can check against the suite. A recorded survivor is a debt with a name on it: 118 are recorded at 2026-12-01, none of them `unreachable`, and `docs/HANDOVER.md` lists them as follow-up tasks.
 
 When a case locks a recorded survivor, the sweep prints `STALE RECORD`. Delete the entry and move the README's two figures, one more removal that flips a test and one fewer that flips nothing; the consistency checker compares them with the record.
 
@@ -70,6 +70,7 @@ node skills/production-audit/scripts/run-tests.mjs      # every case, expected e
 node skills/production-audit/scripts/mutate-gate.mjs    # every refusal removed in turn; 0 new, 0 stale
 node skills/production-audit/scripts/test-mutate.mjs    # only if you changed mutate-gate.mjs
 node .claude/skills/release-check/scripts/check-consistency.mjs
+node .claude/skills/release-check/scripts/check-diff.mjs --base main   # after committing: main's cases against your gate
 ```
 
 If your change added an invariant, ask: which docs state this rule? (`finding-schema.md`, `ledger-and-reconciliation.md`, `verification-and-severity.md`, `report-format.md`, the ADRs.) Update them in the same commit — the harness enforces the contract; the references *are* the contract.

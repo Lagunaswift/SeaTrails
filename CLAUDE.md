@@ -34,6 +34,8 @@ node skills/production-audit/scripts/test-benchmark.mjs       # corpus/scorer ch
 node skills/production-audit/scripts/test-mutate.mjs          # the mutation check, checked on scratch gates
 node skills/production-audit/scripts/mutate-gate.mjs          # removes each gate refusal in turn; fails on an unrecorded survivor (3.5 to 5 minutes here)
 node .claude/skills/release-check/scripts/check-consistency.mjs   # cross-file drift check (counts, enums, registry)
+node .claude/skills/release-check/scripts/check-diff.mjs --base main   # your commits, judged by main's cases (CI runs it on pull requests)
+node .claude/skills/release-check/scripts/test-diff.mjs           # the diff check, checked on scratch repositories
 node skills/production-audit/scripts/audit-check.mjs <audit-dir> [--repo <path>]   # gate an audit's artifacts
 node skills/production-audit/scripts/render-report.mjs <audit-dir>                 # render report.md from report.json
 ```
@@ -87,4 +89,5 @@ Changing the **harness** (`audit-check.mjs`) has its own discipline — attack-f
 1. `node skills/production-audit/scripts/run-tests.mjs` → `0 failed`. If you touched `audit-check.mjs`, `observation.mjs` or their suites, also `node skills/production-audit/scripts/mutate-gate.mjs` → `0 new`, `0 stale`.
 2. `node .claude/skills/release-check/scripts/check-consistency.mjs` → clean (it catches count drift, enum drift, dead references — the exact failure class this repo accumulates).
 3. If you changed the suite's shape: update `docs/HANDOVER.md`'s state section; add an ADR to `docs/decisions/` if you changed a load-bearing decision (mark the old one superseded — never edit history).
-4. Reread your prose against the slop lists. This repo's credibility is its writing.
+4. Commit, then `node .claude/skills/release-check/scripts/check-diff.mjs --base main`. It fails a deleted or flipped case, a gate change with no new case, a new survivor entry, and a change under `skills/production-audit/` with no line in the handover or `docs/decisions/`. Do not answer a failure with a `Case-change:` or `No-record:` line unless the change is one you would defend to a reviewer (`release-check`, section 2).
+5. Reread your prose against the slop lists. This repo's credibility is its writing.
