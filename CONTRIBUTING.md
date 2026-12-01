@@ -38,7 +38,10 @@ Rank by likely damage, not category alarm.
 
 ## What CI holds a pull request to
 
-The suites and the consistency check run on every push. On a pull request one more job
+The suites and the consistency check run on every push. The consistency check fails a
+`package.json`, an import of anything but a `node:` builtin or a relative path, a skill
+frontmatter key other than `name` and `description`, and a phrase from the gate's hard
+slop list in any Markdown file outside the few that quote the list. On a pull request one more job
 judges the diff by the base branch's test cases, so a case deleted or flipped in the same
 change still counts. A new check inside a lens does not touch it. A change to the harness
 does: it must add a case, and a change under `skills/production-audit/` must update
