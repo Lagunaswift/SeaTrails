@@ -25,7 +25,7 @@
 // Unlike the suites that stop at a failed assertion, this one runs every check
 // and lists each failure, so a change to check-diff.mjs shows all it broke.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, cpSync, readdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, copyFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -91,12 +91,13 @@ const BOGUS = "assert.equal(run({ id: 'A-1', severity: 'bogus' }), 1, 'an unknow
 const KNOWN = "assert.equal(run({ id: 'A-1', severity: 'low' }), 0, 'a known severity is accepted'); count++;";
 const extra = (checks = [BOGUS, KNOWN]) => `import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'diff-scratch-'));
+process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 const run = (input) => { writeFileSync(join(dir, 'in.json'), JSON.stringify(input)); return spawnSync(process.execPath, [join(here, 'audit-check.mjs'), join(dir, 'in.json')]).status; };
 let count = 0;
 ${checks.join('\n')}
@@ -145,7 +146,14 @@ mkdirSync(template);
 git(template, 'init', '-q', '-b', 'main');
 const BASE_SHA = commit(template, 'base', BASE);
 let serial = 0;
-const fresh = () => { const dir = join(root, `repo-${++serial}`); cpSync(template, dir, { recursive: true }); return dir; };
+const copyDir = (from, to) => {
+  mkdirSync(to, { recursive: true });
+  for (const e of readdirSync(from, { withFileTypes: true })) {
+    if (e.isDirectory()) copyDir(join(from, e.name), join(to, e.name));
+    else copyFileSync(join(from, e.name), join(to, e.name));
+  }
+};
+const fresh = () => { const dir = join(root, `repo-${++serial}`); copyDir(template, dir); return dir; };
 
 // One change on top of the base. `record` touches the handover so that C3 is
 // satisfied and the check under test is the only thing that can fail.
