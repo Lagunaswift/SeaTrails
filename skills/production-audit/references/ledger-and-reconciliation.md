@@ -104,12 +104,17 @@ All four declared reconciliation counts are required non-negative integers. Dupl
 
 The gate reads the ledger and the report. A finding that never reached the ledger is in neither: the ledger is one line shorter, the report agrees with it and the identity balances. `scripts/fixtures/transcript/lost-finding/` is that case. A worker returned three findings, the orchestrator appended two, and `audit-check.mjs` passes its audit directory.
 
-Claude Code writes every tool call and every worker's reply to a session transcript, in files no worker wrote. `audit-transcript.mjs` reads them after the run and checks two things, and two more when it is given the audited repository:
+Claude Code writes every tool call and every worker's reply to a session transcript, in files no worker wrote. `audit-transcript.mjs` reads them after the run and checks two things, three more when it is given the audited repository, and one more for a benchmark run:
 
 1. Every finding a worker returned is in the ledger and, once `report.json` exists, has a disposition.
 2. Every write to `raw-findings.jsonl` was an append.
 3. With `--repo`: every file a worker lists under `files_examined` was read whole by that worker.
 4. With `--repo`: every lens ran in an actor that received that lens's `SKILL.md`.
+5. With `--repo`: no write landed in the repository outside the audit directory while the session was in report mode.
+6. `report.md` was written by the renderer's own command and by nothing else.
+7. With `--packet`: every read by a benchmark worker stayed in its packet.
+
+It also lists every execution of target code it can see, with how its approval was established, and ends with one count per class of the maintainers' watch list. "The boundaries of a session" below covers 5 to 7 and those two lists.
 
 ```
 node .claude/skills/production-audit/scripts/audit-transcript.mjs \
@@ -196,6 +201,58 @@ Given `--repo <dir>`, the audit judges every `Read` call in the transcripts agai
 
 `evidence-assurance.md` says how these reads meet the capture protocol's receipts.
 
+### The boundaries of a session
+
+Four limits leave nothing in the final artefacts: a source file changed in report mode, a `report.md` nobody rendered, a benchmark worker that looked outside its packet, and target code run without the operator's decision. Each is a tool call, so each is in a transcript.
+
+**The target.** Given `--repo`, the target is everything under the repository apart from the audit directory, which is the directory that holds the ledger. With the ledger in the repository's top directory, the audit's own output is three files there (the ledger, `report.json`, `report.md`) and every other file is the target. The installed suite under `.claude/` and the target's `.gitignore` are the target: install the suite and add the ignore lines before the session.
+
+| Call | Outcome |
+|---|---|
+| `Write` or `Edit` of a target path that landed | **reported**. Exit 1 |
+| `>`, `>>`, `tee`, `sed -i`, `perl -i`, `sort -o`, `dd of=`, `cp` onto, `mv`, `rm`, `truncate`, `touch`, `mkdir`, `rmdir`, `ln`, `chmod`, `patch`, naming a target path | reported. An append is a write here: the ledger is the one file an append is clean for |
+| `git checkout`, `restore`, `reset`, `rm`, `mv`, `stash`, `clean`, `apply`, `pull`, `merge`, `rebase`, `revert`, naming a target path. `git checkout .` names the repository | reported |
+| A `Write` or `Edit` the host refused | nothing was written. Clean |
+| The read commands of the ledger table, and `find` without an action, `git log`, `status`, `diff`, `grep`, the suite's own scripts | a read. Clean |
+| A write to the audit directory, or to a path outside the repository | the audit's own output. Clean |
+| The renderer's output redirected to a `report.md` anywhere | the audit's own artefact. Clean |
+| A command the audit does not know that names a target path: `python3 tools/fix.py src/a.js`, `node src/server.js`, a file of the target run as a command, `find … -delete`, code on a command line that names a file of the target | **unverified** |
+| A write to a path the audit cannot resolve: a variable the command does not set, `~`, anything after a `cd` it cannot follow, a relative path after a `cd` inside parentheses | unverified |
+| A `Write` with no recorded result, and a tool the audit does not know called on a target path | unverified |
+
+A path is placed by the record's working directory, and a `cd` earlier in the same command is followed. A bare word is a path for a command that takes file names (`rm README.md`); for `git` and `node` it must look like a path or exist in the repository.
+
+**What it does not see.** A command that names no path: `npm install`, `git stash`, `git reset --hard`, `make`, a script run from outside the repository that writes into it. A program in a here-document. A variable set in an earlier call. The target is under Git, so `git status` and `git diff` after the run show what any of these changed; the transcript audit says who made the changes it can see, and when.
+
+**Report mode and fix mode.** No artefact records the mode. The orchestrator may move to fix mode "only after the report is delivered and the user chooses what to address", and the transcript shows the first of those: a run of the renderer that did not fail. So every write into the target is reported unless the operator passes `--fix-mode`, which states that the user chose fix mode, and then only writes made after the first such run are excused. They are listed under `fix_mode_writes`. A write made before any render is reported whatever the option says. The cost of the default: a session that carried on into fix mode fails the audit until the operator says so.
+
+**A worker that wrote.** `seatrial-lens` and `seatrial-verifier` hold no write tool where the host loads their definitions. `worker_writes` lists every `Write`, `Edit` and shell write a worker made, wherever it landed, and each worker's row counts the tools it called. A worker of those two types that called a shell means the host did not hold it to its definition. Neither is a violation by itself; a write into the target is, whoever made it.
+
+**`report.md`.** The renderer prints the report and the shell writes it, so the renderer's write is a redirect:
+
+```
+node .claude/skills/production-audit/scripts/render-report.mjs audit/ --repo . --assurance <evidence-dir> > audit/report.md
+```
+
+A write to `<audit-dir>/report.md` is the renderer's when it is a truncating redirect (`>`, `>|`) on a `node` command whose script path ends `production-audit/scripts/render-report.mjs`, or `tee` fed straight from one. Every other write is reported, exit 1: `Write`, `Edit`, a redirect from any other command, `>>` even from the renderer, `tee`, `cp` and `mv` onto it, `sed -i`, the renderer's output passed through another command first, and a render to another file copied across. A script of the renderer's file name at any other path is not the renderer. Each write is judged on its own, so an `Edit` after a clean render is reported. Code on a command line and a here-document that name `report.md` are unverified. The audit trusts the path, not the bytes of the script at it; `render-report.mjs` compared with a fresh render is the check on the bytes.
+
+**A benchmark packet.** `benchmark.mjs prepare` and `prepare-v2` write a packet: the cases and a task that says "Do not read anything outside this directory". `--packet <dir>` names it as the transcripts recorded it, and needs no ledger:
+
+```
+node .claude/skills/production-audit/scripts/audit-transcript.mjs \
+  --transcripts <the worker's session.jsonl, or its directory> --packet <packet directory> [--packet-also <tools directory>] --json
+```
+
+Judged: every worker of the sessions given, and a session whose own working directory is inside the packet. A session that prepared the packet and holds the key is not a worker and is not judged; when no actor is judged the result is unverified. For each judged actor every `Read`, `Grep`, `Glob` and shell command is placed. A `Grep` or `Glob` with no path searches the working directory, and is placed there. A `Glob` pattern that is absolute or climbs with `..` is placed where it points. A read outside the packet is listed under `reads_outside_packet`, exit 1, with the actor and the path. `--packet-also` names a directory the worker may read beside the packet: the tools directory of the observe arm, the lens skills. Anything under a `scripts/benchmark/` directory, and `benchmark.mjs` itself, is reported even inside an allowed directory. A read the host refused read nothing and is listed under `packet.refused`; a write outside the packet is listed under `packet.writes_outside`; neither is a violation. A shell command the audit cannot read for paths (`python3`, `node -e`, `xargs`) is unverified.
+
+What the host loads for a worker without a tool call is not a read and is not seen: the tool definitions, and the worker's own definition in `.claude/agents/`. Neither real `seatrial-lens` worker read here opened its definition. A lens worker does read its skill with `Read`, so the skills directory has to be allowed or the read is reported. A symlink inside the packet is followed by the host and not by the audit.
+
+**Executions of target code.** `probes.executions` lists every `observe.mjs` call that executed a probe, and every shell command that runs target code directly, as far as the command shows it: an interpreter given a file of the target, a file of the target run as a command, and `npm test`, `npm start`, `npm run`, `npx`, `make`, `pytest`, `cargo run` and `go test` started inside it. An `observe.mjs` call is read by what it printed: a search is not a probe, and neither is a probe recorded as `unavailable`. A call that failed is listed as an execution the audit cannot rule out, because a probe runs before the tool refuses to record it.
+
+Each entry carries `approval: { established, source, value }`. Today it is always `established: false`: the decision to execute is one sentence in the operators' guide, and nothing the suite writes records it. The field is there for the tool that runs probes to fill. Beside it, `host_permission` is the host's own record of why it let the call run (`decision`, `reason_type`, `rule_source`), copied from the tool result. That is the host's permission for a shell command, not an operator's decision about this target. The list is a report: it moves no verdict and the gate does not read it.
+
+**Counts for the watch list.** `watch_list.rows` holds one row per class of the table under "Watch list" in the maintainers' improvement memory, and the plain output prints them last, in that table's four columns, ready to append. Each row gives the count, the sessions and workers audited, the Claude Code version, the dates of the records and the model the `assistant` records name. A class the run could not judge prints "not judged" with the reason and never 0: reads without `--repo`, packet reads without `--packet`, any class when a transcript could not be parsed, and probe approval whenever anything was executed. A count found beside reasons the audit could not judge prints "at least". The script sets no threshold.
+
 ### The output, and what the gate does with it
 
 The output is one JSON object. The gate reads `tool`, `format_version`, `ledger.sha256`, `verdict`, `lost`, `non_append_writes`, `unverified` and `altered`.
@@ -215,9 +272,18 @@ The output is one JSON object. The gate reads `tool`, `format_version`, `ledger.
 | `coverage` | `null` without `--repo`. Otherwise `actors` (each actor's lenses, the files it read whole, those it read in part and those not judged), `reads` (one entry per actor and file: `status`, the file's SHA-256, lines read and lines in the file) and `skills` (one row per lens and actor: received, by `read` or `prompt`, or the reason not) |
 | `overclaimed` | each file a worker lists as examined and did not read whole: the worker, the file, `partial` or `not read`, and the line counts |
 | `skills_not_received` | each lens and the actor that ran it without its `SKILL.md`, with the reason |
-| `unverified` | each reason the script could not judge, with where and, where there is one, the text |
+| `models` | the models the `assistant` records name |
+| `boundaries` | `null` without `--repo`. Otherwise the repository, the audit directories or files taken as the audit's own, `fix_mode`, and `delivered_by`: the call that first ran the renderer |
+| `target_writes` | each write that landed in the target in report mode: the actor, the tool, the form, the path or the command, and `after_delivery` |
+| `fix_mode_writes`, `worker_writes` | writes after delivery under `--fix-mode`, and every write a worker made. Reports, not violations |
+| `report_writes`, `report_not_rendered` | every write to `report.md` in order, each `by: "renderer"` or `"other"`, and the others alone |
+| `packet` | `null` without `--packet`. Otherwise the packet, the directories allowed beside it, one row per actor (`judged`, `cwd`, and its calls inside, allowed and outside), `writes_outside` and `refused` |
+| `reads_outside_packet` | each read a judged actor made outside the packet: the actor, the tool, the path or the command, `label_material` |
+| `probes` | `observe_calls`, `searches`, `unavailable`, `direct_judged`, and `executions`: each with `via` (`observe.mjs` or `direct`), the command, the observation id and result, `approval` and `host_permission` |
+| `watch_list` | the sessions, workers, versions, models and dates audited, and one row per class: `count` (`null` when not judged), `at_least`, the reason, and `row`, the table line |
+| `unverified` | each reason the script could not judge, with where, the text where there is one, and `class`: the part of the audit it bears on |
 
-Given `--transcript-audit <file>`, the gate fails when the file is missing or is not this output; when `ledger.sha256` is not the SHA-256 of the ledger it is gating, which catches an output computed before the ledger changed and one from another audit; for each entry in `lost`, printing the record; for each entry in `non_append_writes`; for each entry in `unverified`; for each entry in `overclaimed` and in `skills_not_received`, whatever the verdict says; and when `verdict` is not `clean`. It warns for each entry in `altered`. Under the capture protocol it also hands `coverage` to the receipt check (`evidence-assurance.md`). It reads the output only. It never opens a transcript and it runs nothing.
+Given `--transcript-audit <file>`, the gate fails when the file is missing or is not this output; when `ledger.sha256` is not the SHA-256 of the ledger it is gating, which catches an output computed before the ledger changed and one from another audit; for each entry in `lost`, printing the record; for each entry in `non_append_writes`; for each entry in `unverified`; for each entry in `overclaimed`, `skills_not_received`, `target_writes`, `report_not_rendered` and `reads_outside_packet`, whatever the verdict says; and when `verdict` is not `clean`. An output made with `--packet` and no ledger carries no ledger hash, so the gate refuses it: a benchmark run is judged by the script's exit code. The gate does not read `probes`, `fix_mode_writes` or `worker_writes`. It warns for each entry in `altered`. Under the capture protocol it also hands `coverage` to the receipt check (`evidence-assurance.md`). It reads the output only. It never opens a transcript and it runs nothing.
 
 Without the option the gate behaves as it did, and prints `transcripts: not audited`. With `--json` its result carries `transcript_audit`: `null` when no output was given, otherwise the verdict and the number of lost findings, reported writes and unverified reasons. Absence means not run. `report.json` has no field for the transcript audit and the rendered report does not mention it, so no report can present an unaudited ledger as an audited one.
 
@@ -230,6 +296,11 @@ Without the option the gate behaves as it did, and prints `transcripts: not audi
 - A read is judged against the file on disk when the audit runs. A file that changed since cannot be judged, and the orchestrator's own reads are mostly of files that change. Run the audit before anything edits the repository, or against a checkout of the audited commit.
 - Reading through a shell is not seen as a read. A worker with the read-only definition has no shell. The orchestrator does, and a lens it runs itself with `cat` has examined files the audit cannot count.
 - Receipt of a skill is delivery. It does not show the worker followed it.
+- A write into the target is seen when a call names the path. A command that names none is not seen, and neither is anything a script does once it runs. `git status` in the target is the check that covers them.
+- Fix mode is the operator's word, given to the script by the party that may also be the one audited. What the option cannot do is excuse a write made before the report was rendered.
+- The renderer is known by its path. A session that replaced the script at that path and ran it wrote a `report.md` the audit calls rendered.
+- Reads outside a packet are judged from the paths calls name. What a probe does when it runs, and what a symlink leads to, are outside that.
+- Approval of an execution is not recorded anywhere, so the audit can list what ran and cannot say whether it was allowed.
 - No full audit has been run under it. It has read synthetic sessions, and real ones to check that the format parses and, for the two real lens workers on this machine, that each read its `SKILL.md` whole.
 
 ### The transcript format this was written against
@@ -254,5 +325,7 @@ The audit reads all four copies and uses whichever are present.
 **`Write`, `Edit` and the shell.** `Write` takes `file_path` and `content`; `Edit` takes `file_path`, `old_string`, `new_string` and `replace_all`; `Bash` takes `command`. The structured `toolUseResult` is on the orchestrating session's records and absent from a worker's file, so whether a `Write` created a file is read from the result text: "File created successfully at:" against "has been updated successfully". The `command` in the content block is normalised. The host keeps the text the model sent under `wireToolInputs`, and in 346 `Bash` calls that text began with a `cd` to the working directory which `input.command` had lost. The audit reads `input`.
 
 **`Read`.** It takes `file_path` and, optionally, `offset` and `limit`. Of 125 calls with a result in those files, 97 gave the path alone. The result's `content` is a string: one line per newline-separated piece of the file, written `N<tab>text`. A file that ends in a newline yields a last, empty, numbered piece. Numbering starts at the offset given, so `offset: 0` numbers the first line 0. The structured result with `totalLines` was on the two reads a session made and on none of the 123 a worker made, so a worker's result does not say whether more lines exist: `limit: 3` on a ten-line file returns three lines and no note. The rest was measured from one worker's own calls on invented files. An empty file and an offset past the end each return one sentence in a `system-reminder` tag, with no error. A file of 618.6KB is refused with `is_error` ("exceeds maximum allowed size (256KB)"), and so is a binary file. A file holding a NUL byte comes back numbered with an unnumbered note after it. A CRLF file comes back without its carriage returns. An image comes back as an `image` block with no text. A 2,500-line file read with no `limit` came back whole; no default read cut at a line count was seen. Not measured: a file under the size limit and large in tokens, a PDF, a notebook, `pages`.
+
+**The model and the permission record.** An `assistant` record's `message.model` names the model; the host writes `<synthetic>` there on a message it made itself, which the audit does not count as a model. A `user` record that carries a tool result also carries `permissionDecision`, on 853 of the 856 such records read: `decision` (`accept` or `reject`), `reasonType` (`classifier`, `rule`, `mode`, `safetyCheck`, or absent), `source` (`config` on every one) and, for a rule, `ruleSource`. No session read was interactive, so the record of a prompt a person answered was not seen. A shell command that failed has `is_error` and a result that begins `Exit code N`. All 5 `Grep` calls and all 9 `Glob` calls read gave a `path`; that one without a path searches the working directory is the tool's own description and was not observed.
 
 **What was absent, and what varied.** The request records and `data-flow-records` appear only in sessions run with that recording on. `slug` appears after a compaction, which adds a `system` record; the records from before it were still in the file. The orchestrating sessions read here made no `Write` call, so the structured result of a `Write` in a session file was not seen. Not seen at all: a worker spawned by a worker, a resumed worker, `MultiEdit`, `NotebookEdit`, an image in a `user` record, Windows paths, and any version but 2.1.333. A record type or content block outside the lists above makes the audit unverified.

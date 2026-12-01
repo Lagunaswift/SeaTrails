@@ -141,6 +141,14 @@ Adjudicate before trusting a false-positive figure. A separate adjudicator, told
 
 These runs do not show that observations improve detection. They show that on short single-module code a current model's reading matches execution, and that executed records make a disputed finding cheap to settle. Multi-file, stateful or browser-dependent defects are untested. Isolation was by instruction only, and model versions were unavailable.
 
+A later run can check its isolation after the fact. Start each worker from the packet directory, keep its session transcript, and audit it:
+
+```bash
+node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts <worker session> --packet <packet> [--packet-also <tools directory>] --json
+```
+
+It exits 1 and lists every `Read`, `Grep`, `Glob` and shell command of the worker that names a path outside the packet, and exits 2 when it could not judge (`ledger-and-reconciliation.md`, "The boundaries of a session"). An exit of 0 says no call named a path outside the packet. It does not say the labels were out of reach, and the twenty runs above were not audited this way.
+
 ### Corpus v1
 
 The initial corpus has four vulnerable/fixed pairs: object ownership, lexical path traversal, external redirect and SQL parameter separation. Executable probes confirm each labelled behaviour and legitimate boundary. It is a small synthetic security calibration, not a real-world accuracy estimate, and does not measure the other audit lenses. Add independently adjudicated real-repository cases, multiple seeds and repeated blinded model runs before making general detection claims. Test-suite pass counts are never detection results.

@@ -112,6 +112,7 @@ The gate replays searches and re-hashes artefacts. It never executes a probe.
 ## Limits
 
 - The tool is not a sandbox. It scrubs the environment and isolates the file tree; it does not block the network or contain a hostile target. Run probes only where executing the target is acceptable, never against a production service, real accounts or paid APIs.
+- The decision to execute is the operator's and no record holds it: not the specification, not the observation record, not the tool. After the run `audit-transcript.mjs` lists every probe this tool executed and every command that ran target code without it, each marked "approval not established" (`ledger-and-reconciliation.md`, "The boundaries of a session"). The list says what ran. It cannot say it was allowed.
 - Hash chains detect change relative to the declared head. An actor who can rewrite the whole evidence directory can forge a consistent one, and one who can delete the last record and its store can hide it, because the head is declared by the report. Controller isolation is still required; a controller that wants more keeps each head outside the directory.
 - The before-and-after comparison covers tracked files. A probe can write to linked directories and to any other path its user can reach.
 - A probe that keeps state outside its working directory and counts its runs can still fake a control one time in two. The repeat run and the hidden order make that unreliable, not impossible. The reviewer reads the probe.

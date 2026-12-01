@@ -127,7 +127,12 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
                            append. Given --repo it also derives which files each actor read whole
                            (an actor is the session or a worker, named by the host's file), reports
                            a file listed as examined and read in part, and a lens whose worker never
-                           received its SKILL.md. The gate takes its output through
+                           received its SKILL.md. It reports a write that landed in the target in
+                           report mode, a report.md written by anything but the renderer's own
+                           command and, given --packet, a benchmark worker's read outside its
+                           packet. It lists every execution of target code with how its approval
+                           was established, and prints one count per class of the maintainers'
+                           watch list. The gate takes its output through
                            --transcript-audit and checks capture receipts against those reads;
                            without it the ledger is taken as given. Unverified (a format it does
                            not know) is never clean (references/ledger-and-reconciliation.md).
@@ -214,7 +219,7 @@ Every skill participates in an audit run or in the fix phase that follows it.
     ├── test-assurance.mjs, test-observation.mjs, test-benchmark.mjs   integration suites
     ├── run-tests.mjs               regression suite (every closed bypass, incl. chain root-cause + data-class duty)
     ├── mutate-gate.mjs, mutation-survivors.json, test-mutate.mjs   mutation check, its survivor record, its self-test
-    ├── audit-transcript.mjs, test-transcript.mjs   post-run transcript audit (returned findings against the ledger, whole reads per actor, skill receipt) and its suite
+    ├── audit-transcript.mjs, test-transcript.mjs   post-run transcript audit (returned findings against the ledger, whole reads per actor, skill receipt, writes into the target, report.md, packet reads, executions) and its suite
     └── fixtures/{pass,fail,observation,transcript}/   worked examples (a valid audit, a broken one, a web journey probe, synthetic sessions)
 
 .claude/agents/

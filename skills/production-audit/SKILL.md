@@ -21,7 +21,7 @@ Read `references/evidence-assurance.md` before Stage 0. Have the controller init
 
 Default to report mode: assess and report, change no code. Fixing is a separate, deliberate phase done under the audit discipline (establish a test net first, separate structural from behavioural changes, verify each step, governed by `testing-strategy` and `refactoring`). Offer to move to fix mode only after the report is delivered and the user chooses what to address, in the recommended order.
 
-Two worker definitions back this up where the host loads them. `seatrial-lens` and `seatrial-verifier` (`.claude/agents/`) hold `Read`, `Grep` and `Glob` and no other tool, so a lens or verifier worker spawned by those names cannot edit a file, create one or run a command. You, the orchestrator, keep your write tools, and report mode binds you by instruction: write the audit's own artefacts and nothing in the target's source.
+Two worker definitions back this up where the host loads them. `seatrial-lens` and `seatrial-verifier` (`.claude/agents/`) hold `Read`, `Grep` and `Glob` and no other tool, so a lens or verifier worker spawned by those names cannot edit a file, create one or run a command. You, the orchestrator, keep your write tools, and report mode binds you by instruction: write the audit's own artefacts and nothing in the target's source. After the run `audit-transcript.mjs --repo` lists every write of yours that landed outside the audit directory, and the gate, given its output, fails on each.
 
 ## The lens registry
 
