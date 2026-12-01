@@ -8,6 +8,20 @@ The controller owns the evidence directory and assigns stable worker identities.
 
 The CLI does **not** provision OS isolation, authenticate agent identities or sign receipts. Hash chains detect changed, missing or reordered records relative to the supplied head; an actor who can rewrite every artifact can forge them. Configure your executor's write permissions before claiming independent observation. This is an adapter protocol for an orchestrator, not a security sandbox.
 
+The transcript check described under "Read-only workers" below moves two of those limits and leaves the rest:
+
+| Limit | After the transcript check | Why |
+|---|---|---|
+| No OS isolation | Remains | Nothing here separates processes or files. The transcripts sit in the user's home directory, on the same disk as the evidence |
+| Identities are not authenticated | Narrowed | An actor is the id in the name of the host's file for that worker, where it was a name the controller typed. Nothing authenticates the id: it is a file name |
+| Receipts are not signed | Remains | Neither a receipt nor a transcript carries a signature |
+| An actor who can rewrite every artefact can forge them | Narrowed | A forger must also rewrite the worker's transcript so that its results reproduce the file line for line, in a directory outside the evidence and the repository. A read-only worker has no tool to do it. The controller has a shell and can |
+| A receipt proves delivery to the capture tool's caller | Narrowed | A backed receipt shows the host handed that worker every line of the file. It still does not show the worker understood it |
+| The controller assigns worker identities | Closed where the output is supplied | The gate rejects a receipt whose actor the transcripts do not hold |
+| A worker can read any path it can reach | Remains | The audit lists what each actor read. It does not judge which reads were allowed |
+
+What the check itself leaves open. The output handed to the gate is a JSON file: one written by hand with the right ledger hash and a `reads` list that suits the receipts passes, because the gate does not open the transcripts. Nothing makes an operator pass `--transcript-audit`, and without it `read` receipts are accepted on the chain alone. The parser knows one Claude Code version. The comparison is with the files on disk when the audit runs.
+
 On Claude Code the workers are the subagents `seatrial-lens` and `seatrial-verifier`, defined in `.claude/agents/` with `Read`, `Grep` and `Glob` and no other tool. On a host that loads those definitions, a worker spawned by name cannot write the manifest, the receipt log or a review record, and cannot run `capture-source.mjs` or `observe.mjs`. That removes the workers' write access and nothing more. The controller holds a shell and is not isolated by it. A worker can still read any path it can reach, another worker's review included, so keep the evidence directory outside the repository and out of the prompts. On a host that does not load the definitions, or when some other worker is spawned, the restriction is absent and this paragraph describes an instruction.
 
 A delivery receipt proves that the capture tool supplied a whole file to its caller. It cannot prove the recipient understood it. An exact quotation proves text alignment. Its relevance to a defect is a separate review judgement, with counterevidence and preconditions recorded for inspection. A supported review is not a mathematical proof. Reproduce runtime claims where practical and retain the command, output and source revision in the review rationale; the gate never executes report-supplied code.
@@ -24,16 +38,32 @@ Use a stable Git working tree and the repository root. The manifest inventories 
 
 Before the first read, the controller may add `exclusions: [{file, reason}]` to `manifest.json`. The exclusion must name an inventoried file and have a reason; all exclusions appear in the report. Do not change the manifest after capture starts. Any changed tracked file, new tracked file, removed file or altered manifest invalidates the run. Restart capture against the new snapshot.
 
-`read` writes source bytes to stdout and a receipt to stderr, then appends that receipt to `reads.jsonl`. Route stdout to the specified worker: in its prompt, or as a copy saved outside the audited repository that the worker is told to read. A read-only worker cannot make the call itself. An I/O failure must abort the controller run. Do not truncate large files in transit and then count them as delivered. Chunked or binary-tool capture is not supported by this first version.
+`read` writes source bytes to stdout and a receipt to stderr, then appends that receipt to `reads.jsonl`. It is for a controller whose worker takes the bytes from that call. An I/O failure must abort the controller run. Do not truncate large files in transit and then count them as delivered. Chunked or binary-tool capture is not supported by this first version.
 
-A worker's own `Read` of the target writes no receipt. A file a worker opened that way is not a delivery: it adds nothing to `coverage.files_examined` or to the lens's matrix `files`, whatever the worker's coverage record lists. To count it, capture it and deliver it to that worker, then let the worker confirm or revise what it found there. Never run a capture whose output reaches no worker in order to obtain the receipt: that records a delivery that did not happen.
+### Read-only workers: the worker reads, the host records, the controller registers
+
+A `seatrial-lens` or `seatrial-verifier` worker cannot call capture. It reads the repository's files with its own `Read`, and Claude Code writes each call and its result to that worker's transcript. This is the one delivery route on Claude Code. Earlier text offered the bytes in the prompt or a saved copy; neither was ever used, and both are withdrawn.
+
+```bash
+node .claude/skills/production-audit/scripts/capture-source.mjs receipt . /external/evidence/run-01 <agent-id> audit code-audit src/route.js
+```
+
+`receipt` checks the file against the manifest as `read` does, emits no bytes, and appends a receipt marked `"route": "worker-read"`. Register one per file a worker lists as read whole, after the worker returns, under the agent id the host gave that worker (the `Agent` call's result names it). A lens the session ran itself registers under `main`.
+
+Such a receipt is the controller's claim and nothing more until the host's record backs it. After the run, `audit-transcript.mjs --repo .` derives what each actor was handed (`ledger-and-reconciliation.md`), and the gate, given that output through `--transcript-audit`, requires every receipt to match a whole read by the same actor of a file with the receipt's SHA-256. Three things follow:
+
+- A file the worker read in part has no backing. Its receipt fails the gate, so it cannot count toward `coverage.files_examined`.
+- A receipt under a name the controller chose (`auditor-1`) has no backing: no actor in the transcripts has that name. One worker registered as both auditor and reviewer is one id, and the separate-reviewer rule rejects it.
+- A `worker-read` receipt gated without the transcript audit fails. Without the host's record it would be a delivery nobody observed.
+
+The check applies to every receipt once the output is supplied, `read` receipts included. With no `--transcript-audit`, receipts written by `read` are judged as before, on the chain alone. An output produced without `--repo` holds no reads and fails the receipt check.
 
 Set these fields in the final report:
 
 - `assurance_version: 1`.
 - `coverage.receipt_head`: the last receipt's `receipt_sha256`, or the canonical manifest hash for zero reads.
 - `coverage.files_total`: manifest files minus exclusions.
-- `coverage.files_examined`: unique non-excluded files delivered with role `audit` to run lenses. Reviewer reads do not increase audit coverage.
+- `coverage.files_examined`: unique non-excluded files with a receipt of role `audit` for a run lens. With read-only workers each of those receipts is a `worker-read` receipt, so the count is the files the host recorded a lens actor reading whole. Reviewer reads do not increase audit coverage.
 - Each run lens's matrix row is an object with `lens` and `files`, the exact unique delivered file paths, plus its normal area assessment. A delivery records source availability; the area assessment remains a judgement.
 
 ## Review each supported finding and every dropped finding

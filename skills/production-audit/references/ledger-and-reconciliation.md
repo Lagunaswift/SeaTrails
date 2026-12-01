@@ -104,14 +104,16 @@ All four declared reconciliation counts are required non-negative integers. Dupl
 
 The gate reads the ledger and the report. A finding that never reached the ledger is in neither: the ledger is one line shorter, the report agrees with it and the identity balances. `scripts/fixtures/transcript/lost-finding/` is that case. A worker returned three findings, the orchestrator appended two, and `audit-check.mjs` passes its audit directory.
 
-Claude Code writes every tool call and every worker's reply to a session transcript, in files no worker wrote. `audit-transcript.mjs` reads them after the run and checks two things:
+Claude Code writes every tool call and every worker's reply to a session transcript, in files no worker wrote. `audit-transcript.mjs` reads them after the run and checks two things, and two more when it is given the audited repository:
 
 1. Every finding a worker returned is in the ledger and, once `report.json` exists, has a disposition.
 2. Every write to `raw-findings.jsonl` was an append.
+3. With `--repo`: every file a worker lists under `files_examined` was read whole by that worker.
+4. With `--repo`: every lens ran in an actor that received that lens's `SKILL.md`.
 
 ```
 node .claude/skills/production-audit/scripts/audit-transcript.mjs \
-  --transcripts <session.jsonl, or the directory that holds it> --audit-dir audit/ --out <file>
+  --transcripts <session.jsonl, or the directory that holds it> --audit-dir audit/ --repo . --out <file>
 node .claude/skills/production-audit/scripts/audit-check.mjs audit/ --repo . --transcript-audit <file>
 ```
 
@@ -176,6 +178,24 @@ A path names the ledger when its last component is the ledger's file name, or a 
 
 String matching on a command catches a mistake. It does not stop an orchestrator that means to hide a write: a variable set in an earlier call, a script written to disk and run later, `git stash` or `git reset --hard` with no path, and a glob over the directory itself name nothing the audit can match, and pass unseen.
 
+### What each actor read, and each lens's skill
+
+Given `--repo <dir>`, the audit judges every `Read` call in the transcripts against the repository's files as they are now. Without it no read is judged: the output's `coverage` is `null`, and the plain output prints `reads: not judged`.
+
+**An actor** is the session, written `main`, or one worker, written as the agent id in the name of the host's file for it (`agent-<id>.jsonl`). Nothing a worker writes names it. Two workers of one session are two actors, and a worker that puts another's id in its reply changes no attribution. A worker file whose records carry an agent id other than the one in its name is unverified.
+
+**Whole.** A `Read` result holds numbered lines and nothing that says how many lines the file has, so a read cut short and a whole read differ only in which lines arrived. A file was read whole by an actor when the lines that actor's calls returned, taken together, are every line of the file on disk, each with the text the file has at that number. Several ranges that together cover the file count. A call is used only when every line it returned matches the file, so a read made before the file changed adds nothing, and a whole read made after it counts. What is never called whole: a range that leaves a line out, a read the host refused, a result that is not numbered lines throughout (an image, or text with a note from the host after it), and a read whose text is not the file now on disk. The last two are listed as not judged. A search with `Grep`, or `cat` in a shell, is not a read.
+
+**What a worker lists.** A lens worker's coverage record lists `files_examined`. Each entry is checked against that worker's own reads. An entry read in part, or never read, is reported with the lines read against the lines the file has (exit 1). An entry that is not a file of the repository, one whose read cannot be judged, a worker with no transcript of its own and a lens reply with no coverage record are unverified.
+
+**Received.** A lens's skill reached an actor when the actor's own `Read` calls return every line of `<repo>/.claude/skills/<lens>/SKILL.md` as it is on disk, from whatever path it read, or when the worker's spawn prompt holds that file's text. A prompt that names the path is not receipt, and neither is a read of part of the file. `--skills <dir>` names another directory to find the skills in.
+
+**Which lens.** A worker is tied to a lens by the `lens` field of the findings and the coverage record it returned. A `seatrial-lens` worker that returned neither is tied by a `skills/<lens>/SKILL.md` path in its prompt, and is unverified when it has none. A lens with findings in the ledger that no worker returned was run by the session, which must have read the skill itself. `seatrial-verifier` runs no lens.
+
+`--recorded-root <path>` names the repository as the transcripts recorded it, for transcripts written on another machine or under another path. By default the audit takes the session's working directory and `--repo` itself.
+
+`evidence-assurance.md` says how these reads meet the capture protocol's receipts.
+
 ### The output, and what the gate does with it
 
 The output is one JSON object. The gate reads `tool`, `format_version`, `ledger.sha256`, `verdict`, `lost`, `non_append_writes`, `unverified` and `altered`.
@@ -192,9 +212,12 @@ The output is one JSON object. The gate reads `tool`, `format_version`, `ledger.
 | `lost` | each returned record with no ledger line, with `text`: the record as returned |
 | `undisposed`, `altered` | as above |
 | `ledger_writes`, `non_append_writes` | every create, append and rewrite in order, and the rewrites alone, each with the tool, the actor (`main` or an agent id) and the command |
+| `coverage` | `null` without `--repo`. Otherwise `actors` (each actor's lenses, the files it read whole, those it read in part and those not judged), `reads` (one entry per actor and file: `status`, the file's SHA-256, lines read and lines in the file) and `skills` (one row per lens and actor: received, by `read` or `prompt`, or the reason not) |
+| `overclaimed` | each file a worker lists as examined and did not read whole: the worker, the file, `partial` or `not read`, and the line counts |
+| `skills_not_received` | each lens and the actor that ran it without its `SKILL.md`, with the reason |
 | `unverified` | each reason the script could not judge, with where and, where there is one, the text |
 
-Given `--transcript-audit <file>`, the gate fails when the file is missing or is not this output; when `ledger.sha256` is not the SHA-256 of the ledger it is gating, which catches an output computed before the ledger changed and one from another audit; for each entry in `lost`, printing the record; for each entry in `non_append_writes`; for each entry in `unverified`; and when `verdict` is not `clean`. It warns for each entry in `altered`. It reads the output only. It never opens a transcript and it runs nothing.
+Given `--transcript-audit <file>`, the gate fails when the file is missing or is not this output; when `ledger.sha256` is not the SHA-256 of the ledger it is gating, which catches an output computed before the ledger changed and one from another audit; for each entry in `lost`, printing the record; for each entry in `non_append_writes`; for each entry in `unverified`; for each entry in `overclaimed` and in `skills_not_received`, whatever the verdict says; and when `verdict` is not `clean`. It warns for each entry in `altered`. Under the capture protocol it also hands `coverage` to the receipt check (`evidence-assurance.md`). It reads the output only. It never opens a transcript and it runs nothing.
 
 Without the option the gate behaves as it did, and prints `transcripts: not audited`. With `--json` its result carries `transcript_audit`: `null` when no output was given, otherwise the verdict and the number of lost findings, reported writes and unverified reasons. Absence means not run. `report.json` has no field for the transcript audit and the rendered report does not mention it, so no report can present an unaudited ledger as an audited one.
 
@@ -204,7 +227,10 @@ Without the option the gate behaves as it did, and prints `transcripts: not audi
 - An orchestrator with a shell can edit the transcripts. A read-only worker cannot. This is the forgery limit `evidence-assurance.md` states for the evidence directory, with the same answer: run the audit where the operating system keeps the orchestrator out of those files.
 - The parser accepts one Claude Code version, the one below. Any other is unverified until someone reads real transcripts from it and adds it to `KNOWN_VERSIONS`.
 - A lost finding is found at the end of the run. The cost is a late append and a second verification pass.
-- No full audit has been run under it. It has read synthetic sessions, and real ones only to check that the format parses.
+- A read is judged against the file on disk when the audit runs. A file that changed since cannot be judged, and the orchestrator's own reads are mostly of files that change. Run the audit before anything edits the repository, or against a checkout of the audited commit.
+- Reading through a shell is not seen as a read. A worker with the read-only definition has no shell. The orchestrator does, and a lens it runs itself with `cat` has examined files the audit cannot count.
+- Receipt of a skill is delivery. It does not show the worker followed it.
+- No full audit has been run under it. It has read synthetic sessions, and real ones to check that the format parses and, for the two real lens workers on this machine, that each read its `SKILL.md` whole.
 
 ### The transcript format this was written against
 
@@ -226,5 +252,7 @@ Read on 2026-12-01 from eight sessions on one Linux machine, every one written b
 The audit reads all four copies and uses whichever are present.
 
 **`Write`, `Edit` and the shell.** `Write` takes `file_path` and `content`; `Edit` takes `file_path`, `old_string`, `new_string` and `replace_all`; `Bash` takes `command`. The structured `toolUseResult` is on the orchestrating session's records and absent from a worker's file, so whether a `Write` created a file is read from the result text: "File created successfully at:" against "has been updated successfully". The `command` in the content block is normalised. The host keeps the text the model sent under `wireToolInputs`, and in 346 `Bash` calls that text began with a `cd` to the working directory which `input.command` had lost. The audit reads `input`.
+
+**`Read`.** It takes `file_path` and, optionally, `offset` and `limit`. Of 125 calls with a result in those files, 97 gave the path alone. The result's `content` is a string: one line per newline-separated piece of the file, written `N<tab>text`. A file that ends in a newline yields a last, empty, numbered piece. Numbering starts at the offset given, so `offset: 0` numbers the first line 0. The structured result with `totalLines` was on the two reads a session made and on none of the 123 a worker made, so a worker's result does not say whether more lines exist: `limit: 3` on a ten-line file returns three lines and no note. The rest was measured from one worker's own calls on invented files. An empty file and an offset past the end each return one sentence in a `system-reminder` tag, with no error. A file of 618.6KB is refused with `is_error` ("exceeds maximum allowed size (256KB)"), and so is a binary file. A file holding a NUL byte comes back numbered with an unnumbered note after it. A CRLF file comes back without its carriage returns. An image comes back as an `image` block with no text. A 2,500-line file read with no `limit` came back whole; no default read cut at a line count was seen. Not measured: a file under the size limit and large in tokens, a PDF, a notebook, `pages`.
 
 **What was absent, and what varied.** The request records and `data-flow-records` appear only in sessions run with that recording on. `slug` appears after a compaction, which adds a `system` record; the records from before it were still in the file. The orchestrating sessions read here made no `Write` call, so the structured result of a `Write` in a session file was not seen. Not seen at all: a worker spawned by a worker, a resumed worker, `MultiEdit`, `NotebookEdit`, an image in a `user` record, Windows paths, and any version but 2.1.333. A record type or content block outside the lists above makes the audit unverified.

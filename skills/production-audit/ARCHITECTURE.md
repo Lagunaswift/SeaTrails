@@ -124,9 +124,13 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
  scripts/audit-transcript.mjs → the transcript audit, run after the audit. It reads the session
                            transcripts the host wrote and reports a finding a worker returned that
                            the ledger does not hold, and a write to the ledger that was not an
-                           append. The gate takes its output through --transcript-audit; without it
-                           the ledger is taken as given. Unverified (a format it does not know) is
-                           never clean (references/ledger-and-reconciliation.md).
+                           append. Given --repo it also derives which files each actor read whole
+                           (an actor is the session or a worker, named by the host's file), reports
+                           a file listed as examined and read in part, and a lens whose worker never
+                           received its SKILL.md. The gate takes its output through
+                           --transcript-audit and checks capture receipts against those reads;
+                           without it the ledger is taken as given. Unverified (a format it does
+                           not know) is never clean (references/ledger-and-reconciliation.md).
 
  scripts/observe.mjs     → records an observation against the captured snapshot: a replayable search,
  scripts/observation.mjs   or a probe run in a temporary copy with an optional control change. The gate
@@ -210,7 +214,7 @@ Every skill participates in an audit run or in the fix phase that follows it.
     ├── test-assurance.mjs, test-observation.mjs, test-benchmark.mjs   integration suites
     ├── run-tests.mjs               regression suite (every closed bypass, incl. chain root-cause + data-class duty)
     ├── mutate-gate.mjs, mutation-survivors.json, test-mutate.mjs   mutation check, its survivor record, its self-test
-    ├── audit-transcript.mjs, test-transcript.mjs   post-run transcript audit (returned findings against the ledger) and its suite
+    ├── audit-transcript.mjs, test-transcript.mjs   post-run transcript audit (returned findings against the ledger, whole reads per actor, skill receipt) and its suite
     └── fixtures/{pass,fail,observation,transcript}/   worked examples (a valid audit, a broken one, a web journey probe, synthetic sessions)
 
 .claude/agents/

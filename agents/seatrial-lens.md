@@ -29,7 +29,7 @@ A synthesis lens reads findings before code. `soc2-compliance` reads the ledger 
 
 ## Reading the target
 
-Cite every finding to a file and a line you read. Where the orchestrator passed a file's bytes in your prompt, that delivery is what the audit counts as examined. You may read and search further to follow a call or find a guard; record every file you read whole, and keep a file you only searched out of that list.
+Cite every finding to a file and a line you read. The host records every `Read` you make, and after the run the audit counts a file as examined only where your reads returned every line of it. Read a file you rely on whole, with no `limit`, or in ranges that leave no line out. You may read and search further to follow a call or find a guard; record every file you read whole, and keep a file you read in part or only searched out of that list.
 
 Keep findings atomic: one defect, one record. Do not merge, rank or leave out a finding because another lens will probably report it. Stage 3 merges, and it can merge only what reaches the ledger.
 
