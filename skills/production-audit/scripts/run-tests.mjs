@@ -27,10 +27,11 @@
 // Exit 0 = all cases behave as expected. Exit 1 = a regression.
 // =============================================================================
 
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 
@@ -1026,6 +1027,48 @@ cases.push({ name: 'renderer: invalid audit cannot claim a passed harness FAILS'
 cases.push({ name: 'renderer: report without ledger cannot claim a passed harness FAILS',
   expect: 'pass', renderReject: true, removeLedgerBeforeRender: true, ...single() });
 
+// render-report.mjs --verify: the delivered report.md is checked against a fresh render of
+// the report.json beside it (report-format.md, "Verifying a delivered report.md"). Each case
+// gates, renders onto report.md, applies `change`, then verifies. `expect` is the gate's verdict
+// before the render; `verify` holds the verify's exit and what its stderr must say. Every verify
+// must also leave stdout empty and report.md as it found it.
+const editReport = (fn) => (dir) => { const md = join(dir, 'report.md'); writeFileSync(md, fn(readFileSync(md, 'utf8'))); };
+const editJson = (fn) => (dir) => { const file = join(dir, 'report.json'); const r = JSON.parse(readFileSync(file, 'utf8')); fn(r); writeFileSync(file, JSON.stringify(r)); };
+cases.push(
+  {
+    name: 'verify: an untouched report.md, rendered from the report.json beside it PASSES',
+    expect: 'pass', verify: { exit: 0, says: 'byte for byte' }, ...single(),
+  },
+  {
+    name: 'verify: report.md hand-edited after the render (a medium finding moved to the low tier) FAILS',
+    expect: 'pass', verify: { change: editReport((t) => t.replace('### Medium (1)', '### Low (1)')), exit: 1, says: ['differs from the render', 'line'] }, ...single(),
+  },
+  {
+    name: 'verify: report.md converted to CRLF line endings FAILS',
+    expect: 'pass', verify: { change: editReport((t) => t.replace(/\n/g, '\r\n')), exit: 1, says: 'line endings' }, ...single(),
+  },
+  {
+    name: 'verify: report.md that lost its final newline FAILS',
+    expect: 'pass', verify: { change: editReport((t) => t.replace(/\n$/, '')), exit: 1, says: 'final newline' }, ...single(),
+  },
+  {
+    name: 'verify: report.md with no report.json beside it FAILS',
+    expect: 'pass', verify: { change: (dir) => rmSync(join(dir, 'report.json')), exit: 2, says: ['cannot verify', 'report.json'] }, ...single(),
+  },
+  {
+    name: 'verify: report.json changed after the render, so report.md is the render of another report.json FAILS',
+    expect: 'pass', verify: { change: editJson((r) => { r.scope.app = 'another application'; }), exit: 1, says: 'differs from the render' }, ...single(),
+  },
+  {
+    name: 'verify: no report.md to verify FAILS',
+    expect: 'pass', verify: { change: (dir) => rmSync(join(dir, 'report.md')), exit: 2, says: ['cannot verify', 'report.md'] }, ...single(),
+  },
+  {
+    name: 'verify: report.json edited after the render into one the gate rejects cannot verify FAILS',
+    expect: 'pass', verify: { change: editJson((r) => { r.reconciliation.raw = 2; }), exit: 1, says: ['the gate fails on the snapshot', 'reconciliation: stated raw=2 but actual raw=1'] }, ...single(),
+  },
+);
+
 cases.push({ name: 'assurance: versioned report without independent records FAILS',
   expect: 'fail',
   ...single({}, { assurance_version: 1 }) });
@@ -1410,9 +1453,221 @@ cases.push(
     ...websiteAudit((w) => { w.topics[0].evidence = [{ mode: 'interactive', ref: 'Checkout journey walked on the fixture.', observation: 'OBS-001' }]; }),
   },
   {
+    name: 'evidence-kind laundering: legacy report cites regulated-field searches in stack_profile.data_class_searches FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'observations: the report cites observation-backed evidence',
+    ...single({}, { stack_profile: { language: 'typescript', data_classes: [], data_class_searches: ['OBS-001', 'OBS-002', 'OBS-003', 'OBS-004', 'OBS-005', 'OBS-006'] } }),
+  },
+  {
+    name: 'legacy report with data_classes empty and no searches PASSES (the searches are required under assurance_version 2)',
+    expect: 'pass',
+    ...single({}, { stack_profile: { language: 'typescript', data_classes: [] } }),
+  },
+  {
     name: 'explicit source-quote basis on a verified legacy finding PASSES',
     expect: 'pass',
     ...single({ verification: { ...VERIFIED, basis: 'source-quote' } }),
+  },
+);
+
+// Two rules the gate held with no case behind them: deleting either check left
+// the suite green. INVARIANT 2 rejects every input INVARIANT 3 rejects, so the
+// late-arrival case names the failure it expects; exit code alone cannot lock it.
+const GATING_ORDER = { remediation_order: [{ id: 'SEC-001', reason: 'the only gating finding' }] };
+cases.push(
+  {
+    name: 'late arrival: a high flagged added_post_verification and left unverified FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'added_post_verification finding at high but not re-verified',
+    ...single({ severity: 'high', added_post_verification: true }, GATING_ORDER),
+  },
+  {
+    name: 'late arrival: a high flagged added_post_verification and re-verified with evidence PASSES',
+    expect: 'pass',
+    ...single({ severity: 'high', added_post_verification: true, verification: VERIFIED }, GATING_ORDER),
+  },
+  {
+    name: 'reasoning high: verified with evidence but an empty verification note FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'reasoning-typed high must carry a verification.note',
+    ...single({ severity: 'high', confidence_type: 'reasoning', verification: { ...VERIFIED, note: '' } }, GATING_ORDER),
+  },
+  {
+    name: 'reasoning high: verified with evidence and a note tracing the inference PASSES',
+    expect: 'pass',
+    ...single({ severity: 'high', confidence_type: 'reasoning', verification: { ...VERIFIED, note: 'The handler reads the id from the query and no guard sits between them.' } }, GATING_ORDER),
+  },
+);
+
+// ---- the transcript audit's output, handed to the gate -----------------------
+// A finding a worker returned and the orchestrator never appended is in no
+// final artefact: the ledger is shorter, the report agrees with it and the
+// reconciliation balances. audit-transcript.mjs reads the session transcripts
+// after the run and writes what it found; the gate reads that output through
+// --transcript-audit. With no output given the gate behaves as before. The
+// output is bound to the ledger by SHA-256. test-transcript.mjs runs the two
+// scripts end to end; these cases pin each refusal to its message.
+const ledgerSha = (ledger) => createHash('sha256').update(ledger.map((f) => JSON.stringify(f)).join('\n')).digest('hex');
+const transcriptAudit = (ledger, over = {}) => ({
+  format_version: 1, tool: 'audit-transcript', verdict: 'clean', exit_code: 0,
+  ledger: { path: 'raw-findings.jsonl', sha256: ledgerSha(ledger), lines: ledger.length },
+  returned: [], lost: [], undisposed: [], altered: [], ledger_writes: [], non_append_writes: [], unverified: [], ...over,
+});
+const withTranscriptAudit = (output) => ({
+  setup: (dir) => writeFileSync(join(dir, 'transcript-audit.json'), typeof output === 'string' ? output : JSON.stringify(output)),
+  args: (dir) => ['--transcript-audit', join(dir, 'transcript-audit.json')],
+});
+const AUDITED = single();
+const LOST_TEXT = JSON.stringify(finding({ id: 'SEC-002', title: 'Admin route has no role check', severity: 'critical' }));
+cases.push(
+  {
+    name: 'lost in the hand-off: the transcript audit lists a finding a worker returned that the ledger does not hold FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: ['finding SEC-002 returned by worker a01 is not in the ledger — a lost finding', 'Admin route has no role check'],
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'violations', exit_code: 1,
+      lost: [{ id: 'SEC-002', worker: 'a01', workers: ['a01'], agent_type: 'seatrial-lens', text: LOST_TEXT }] })),
+  },
+  {
+    name: 'transcript audit: clean, and computed for this ledger PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger)),
+  },
+  {
+    name: 'ledger rewritten: the transcript audit lists a write to the ledger that was not an append FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'the ledger was written by something that is not an append (Write over an existing ledger, by main)',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'violations', exit_code: 1,
+      non_append_writes: [{ kind: 'rewrite', form: 'Write over an existing ledger', tool: 'Write', actor: 'main', text: 'audit/raw-findings.jsonl' }] })),
+  },
+  {
+    name: 'transcript audit could not judge (a transcript version it does not know): unverified is not clean FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'could not judge — Claude Code version "2.2.0" is not one the parser knows',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'unverified', exit_code: 2,
+      unverified: [{ reason: 'Claude Code version "2.2.0" is not one the parser knows (2.1.333)', where: 'session.jsonl' }] })),
+  },
+  {
+    name: 'stale transcript audit: computed for a ledger that has since changed FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'computed for a different ledger',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit([...AUDITED.ledger, finding({ id: 'SEC-002' })])),
+  },
+  {
+    name: 'hand-written transcript audit: a file that says "clean" and is not the tool\'s output FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, ...withTranscriptAudit({ verdict: 'clean' }),
+  },
+  {
+    name: 'transcript audit named and absent: a missing output file is not "not run" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, args: (dir) => ['--transcript-audit', join(dir, 'no-such-output.json')],
+  },
+  {
+    name: 'transcript audit not clean: verdict "violations" with no lost finding or ledger write listed (a returned finding had no disposition when it ran) FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'verdict is "violations", not "clean"',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { verdict: 'violations', exit_code: 1,
+      undisposed: [{ id: 'SEC-001', ledger_id: 'SEC-001', ledger_line: 1, worker: 'a01' }] })),
+  },
+  {
+    name: 'transcript audit: a finding altered on the way into the ledger is a warning, and the audit PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, {
+      altered: [{ id: 'SEC-001', ledger_id: 'SEC-001', ledger_line: 1, worker: 'a01', differs: ['fix'], text: LOST_TEXT }] })),
+  },
+);
+
+// ---- the transcript audit's reads and skill receipts, handed to the gate --------
+// Run with --repo, audit-transcript.mjs also lists each file a worker counts as
+// examined and did not read whole, and each lens whose skill never reached the
+// actor that ran it. Its own verdict fails the gate through the rule above. The
+// attack these cases hold is an output whose verdict was edited to "clean" with
+// the entry left in: each list is a refusal of its own, as `lost` is.
+const READS = { repo: '/work/app', skills_dir: '/work/app/.claude/skills', recorded_roots: ['/work/app'],
+  actors: [{ actor: 'a01', agent_type: 'seatrial-lens', session: 's1', has_transcript: true, lenses: ['code-audit'], files_examined: ['src/app.js'], files_partial: [], files_unjudged: [] }],
+  reads: [{ actor: 'a01', session: 's1', file: 'src/app.js', status: 'whole', sha256: 'a'.repeat(64), lines_read: 12, lines_total: 12, calls: 1 }],
+  skills: [{ lens: 'code-audit', actor: 'a01', agent_type: 'seatrial-lens', session: 's1', received: true, route: 'read', reason: null }] };
+cases.push(
+  {
+    name: 'read in part, counted as examined: the transcript audit lists a file a worker read ten lines of, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'worker a01 lists src/app.js under files_examined and did not read it whole (its Read calls returned 10 of 41 lines)',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, skills_not_received: [],
+      overclaimed: [{ worker: 'a01', agent_type: 'seatrial-lens', session: 's1', file: 'src/app.js', status: 'partial', lines_read: 10, lines_total: 41, reason: 'its Read calls returned 10 of 41 lines' }] })),
+  },
+  {
+    name: 'lens run without its skill: the transcript audit lists a lens whose worker never received its SKILL.md, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'lens code-audit ran in worker a01, which never received its SKILL.md (it made no Read of the file and its prompt does not hold the text)',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, overclaimed: [],
+      skills_not_received: [{ lens: 'code-audit', actor: 'a01', agent_type: 'seatrial-lens', session: 's1', reason: 'it made no Read of the file and its prompt does not hold the text' }] })),
+  },
+  {
+    name: 'transcript audit: reads judged, every listed file read whole and every skill received PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, overclaimed: [], skills_not_received: [] })),
+  },
+  {
+    name: 'transcript audit: a reads list that is not a list (the lists cannot be read) FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, overclaimed: 'none', skills_not_received: [] })),
+  },
+);
+
+// ---- the transcript audit's boundaries, handed to the gate ------------------------
+// audit-transcript.mjs also lists each write that landed in the target while the
+// session was in report mode, each write to report.md that the renderer did not
+// make, and each read a benchmark worker made outside its packet. Each is a
+// refusal of its own for the same reason as above: the verdict is one word in a
+// file the orchestrator can reach. What it lists as a report (a write made in fix
+// mode after delivery, a probe execution, a worker that wrote) fails nothing.
+const BOUNDS = { repo: '/work/app', recorded_roots: ['/work/app'], audit_dirs: ['/work/app/audit'], audit_files: [], fix_mode: false, delivered_by: null };
+const AT = { actor: 'main', agent_type: null, session: 's1', tool_use_id: 'toolu_01', timestamp: '2026-01-05T09:00:00.000Z' };
+const judged = (over = {}) => ({ coverage: READS, overclaimed: [], skills_not_received: [], boundaries: BOUNDS, target_writes: [], fix_mode_writes: [], worker_writes: [],
+  report_writes: [], report_not_rendered: [], packet: null, reads_outside_packet: [], probes: { observe_calls: 0, searches: 0, unavailable: 0, direct_judged: true, executions: [] }, ...over });
+cases.push(
+  {
+    name: 'source edited in report mode: the transcript audit lists a write that landed in the target repository, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'a write landed in the target repository while the audit was in report mode (Edit, by main): src/app.js',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      target_writes: [{ ...AT, tool: 'Edit', kind: 'rewrite', form: 'Edit', path: 'src/app.js', text: 'src/app.js', after_delivery: false }] }))),
+  },
+  {
+    name: 'report.md written by hand: the transcript audit lists a write to report.md that the renderer did not make, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'report.md was written by something other than render-report.mjs (Write, creating the file, by main): /work/app/audit/report.md',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      report_writes: [{ ...AT, tool: 'Write', by: 'other', form: 'Write, creating the file', text: '/work/app/audit/report.md' }],
+      report_not_rendered: [{ ...AT, tool: 'Write', by: 'other', form: 'Write, creating the file', text: '/work/app/audit/report.md' }] }))),
+  },
+  {
+    name: 'benchmark worker read outside its packet: the transcript audit lists the read, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'a benchmark worker read outside its packet (Read, by a01): /work/bench/key-a.json',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      packet: { dir: '/work/bench/packet-a', also: [], actors: [{ actor: 'a01', agent_type: 'general-purpose', session: 's1', cwd: '/work/bench', judged: true, calls: 2, inside: 1, allowed: 0, outside: 1 }], writes_outside: [], refused: [] },
+      reads_outside_packet: [{ ...AT, actor: 'a01', agent_type: 'general-purpose', tool: 'Read', access: 'read', form: 'Read', path: '/work/bench/key-a.json', text: '/work/bench/key-a.json', label_material: false }] }))),
+  },
+  {
+    name: 'transcript audit: boundaries judged, report.md written by the renderer, a write made in fix mode after delivery and a probe execution listed PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      boundaries: { ...BOUNDS, fix_mode: true, delivered_by: 'toolu_02' },
+      report_writes: [{ ...AT, tool: 'Bash', tool_use_id: 'toolu_02', by: 'renderer', form: 'render-report.mjs, a truncating redirect (>)', text: 'node .claude/skills/production-audit/scripts/render-report.mjs audit/ > audit/report.md' }],
+      fix_mode_writes: [{ ...AT, tool: 'Edit', tool_use_id: 'toolu_03', kind: 'rewrite', form: 'Edit', path: 'src/app.js', text: 'src/app.js', after_delivery: true }],
+      worker_writes: [{ ...AT, actor: 'a01', agent_type: 'general-purpose', worker: 'a01', tool: 'Bash', form: 'a truncating redirect (>)', text: 'echo notes > /tmp/notes.txt', in_target: null }],
+      probes: { observe_calls: 1, searches: 0, unavailable: 0, direct_judged: true, executions: [{ ...AT, tool: 'Bash', via: 'observe.mjs', command: 'node .claude/skills/production-audit/scripts/observe.mjs . /e /w/spec.json',
+        observation: 'OBS-001', subject: 'SEC-001', result: 'deviation', executed: 'yes', approval: { established: false, source: null, value: null }, host_permission: { decision: 'accept', reason_type: 'classifier', rule_source: null } }] } }))),
+  },
+  {
+    name: 'transcript audit: a target-writes list that is not a list (the lists cannot be read) FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({ target_writes: 'none' }))),
   },
 );
 
@@ -1429,7 +1684,8 @@ for (const c of cases) {
       writeFileSync(join(dir, 'report.json'), c.rawReport != null ? c.rawReport : JSON.stringify(c.report));
     }
     if (c.setup) c.setup(dir);
-    const argv = [HARNESS, dir, ...(c.repo ? ['--repo', join(dir, c.repo)] : []), ...(c.args || [])];
+    // args may be a function of the case directory, for an option that names a file the case wrote.
+    const argv = [HARNESS, dir, ...(c.repo ? ['--repo', join(dir, c.repo)] : []), ...(typeof c.args === 'function' ? c.args(dir) : c.args || [])];
     const res = spawnSync(process.execPath, argv, { encoding: 'utf8', timeout: 10000 });
     const got = res.status === 0 ? 'pass' : 'fail';
     const exitOk = c.expectExit == null || res.status === c.expectExit;
@@ -1454,11 +1710,40 @@ for (const c of cases) {
       const wanted = Array.isArray(c.renderIncludes) ? c.renderIncludes : [c.renderIncludes];
       renderOk = rendered.status === 0 && wanted.every((text) => rendered.stdout.includes(text));
     }
-    const ok = got === c.expect && exitOk && jsonOk && renderOk && !res.error;
-    if (ok) { passed++; console.log(`✔  ${c.name}  (expected ${c.expect}${c.expectExit != null ? `, exit ${c.expectExit}` : ''})`); }
+    let verifyNote = '';
+    if (c.verify) {
+      const RENDERER = join(HERE, 'render-report.mjs');
+      const md = join(dir, 'report.md');
+      const rendered = spawnSync(process.execPath, [RENDERER, dir, '--legacy'], { encoding: 'utf8', timeout: 10000 });
+      if (rendered.status !== 0) { renderOk = false; verifyNote = `the render before the verify exited ${rendered.status}: ${rendered.stderr.trim()}`; }
+      else {
+        writeFileSync(md, rendered.stdout);
+        if (c.verify.change) c.verify.change(dir);
+        const before = existsSync(md) ? readFileSync(md) : null;
+        const v = spawnSync(process.execPath, [RENDERER, dir, '--legacy', '--verify'], { encoding: 'utf8', timeout: 10000 });
+        const after = existsSync(md) ? readFileSync(md) : null;
+        const says = [].concat(c.verify.says || []);
+        const untouched = before === null ? after === null : after !== null && before.equals(after);
+        renderOk = !v.error && v.status === c.verify.exit && v.stdout === '' && untouched && says.every((text) => v.stderr.includes(text));
+        if (!renderOk) verifyNote = `verify exited ${v.status} (expected ${c.verify.exit}), stdout ${v.stdout === '' ? 'empty' : 'NOT empty'}, report.md ${untouched ? 'unchanged' : 'CHANGED'}; stderr: ${v.stderr.trim().split('\n').slice(0, 3).join(' | ')}`;
+      }
+    }
+    // failureIncludes pins a failing case to the check it is named for: the gate
+    // must exit 1 and print each text among its hard failures. Without it, a
+    // check shadowed by another can be deleted and no exit code changes.
+    let failureOk = true;
+    if (c.failureIncludes) {
+      const wanted = Array.isArray(c.failureIncludes) ? c.failureIncludes : [c.failureIncludes];
+      const hardFailures = res.stdout.split('HARD FAILURE(S)')[1] || '';
+      failureOk = res.status === 1 && wanted.every((text) => hardFailures.includes(text));
+    }
+    const ok = got === c.expect && exitOk && jsonOk && renderOk && failureOk && !res.error;
+    if (ok) { passed++; console.log(`✔  ${c.name}  (expected ${c.expect}${c.expectExit != null ? `, exit ${c.expectExit}` : ''}${c.verify ? `; verify exit ${c.verify.exit}` : ''})`); }
     else {
       failed++;
       console.log(`✖  ${c.name}  — expected ${c.expect}${c.expectExit != null ? ` (exit ${c.expectExit})` : ''}, got ${got} (exit ${res.status})`);
+      if (!failureOk) console.log(`       the gate did not print the expected failure: ${[].concat(c.failureIncludes).join(' | ')}`);
+      if (verifyNote) console.log(`       ${verifyNote}`);
       console.log(res.stdout.split('\n').filter((l) => l.includes('-') || l.includes('✖')).slice(0, 6).map((l) => `       ${l}`).join('\n'));
     }
   } finally {

@@ -18,12 +18,14 @@
 // probe executes target code in a temporary copy of the tracked files with a
 // scrubbed environment; this tool is not a sandbox and blocks no network, so
 // run it only where executing the target is acceptable, never against a
-// production service.
+// production service. A probe runs only when the operator has set
+// SEATRIAL_ALLOW_PROBES to the repository or a directory above it; otherwise
+// it is refused before anything executes. The tool never prompts.
 //
 //   node observe.mjs <repo> <evidence-dir> <spec.json>
 //
 // Specification and record format: references/observation-contract.md.
-import { observe } from './observation.mjs';
+import { observe, probeAllow } from './observation.mjs';
 
 try {
   const [repo, directory, spec, ...extra] = process.argv.slice(2);
@@ -32,5 +34,7 @@ try {
   const e = record.execution, s = record.search;
   console.log(JSON.stringify({ id: record.id, kind: record.kind, subject: record.subject, receipt_sha256: record.receipt_sha256,
     ...(s ? { expect: s.expect, match_count: s.match_count, holds: s.holds }
-      : { result: e.result, control_status: e.control_status, steps: e.subject?.steps ?? null, deviations: e.subject?.deviations ?? null, reason: e.reason || e.subject?.reason || null }) }));
+      : { result: e.result, control_status: e.control_status, steps: e.subject?.steps ?? null, deviations: e.subject?.deviations ?? null, reason: e.reason || e.subject?.reason || null,
+        // The allow it ran under, printed for the session transcript; the record does not hold it.
+        ...(e.result === 'unavailable' ? {} : { approval: probeAllow(repo) }) }) }));
 } catch (e) { console.error(e.message); process.exitCode = 2; }

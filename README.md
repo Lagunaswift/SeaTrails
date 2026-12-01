@@ -57,7 +57,7 @@ What it catches:
   ("delve", "game-changer", "experts agree") hard-fail the build. 10 borderline
   terms warn. Plain deterministic code with no model in the loop.
 
-155 adversarial test cases lock the harness. Each is a way a past audit tried to
+187 adversarial test cases lock the harness. Each is a way a past audit tried to
 look clean while hiding something. They are not happy-path tests; they are
 attacks. A few of the actual case names from `run-tests.mjs`:
 
@@ -69,7 +69,14 @@ wrong category: a code-audit IDOR hidden under category "analytics"
 chain component references a DROPPED (refuted) finding FAILS
 ```
 
-Weakening the harness flips a test.
+Weakening the harness is meant to flip a test, and CI measures where it does.
+`mutate-gate.mjs` makes 260 single removals from the gate
+(19 whole check functions, 241 failure sites) and runs the suites against each:
+143 flip a test and 117 flip nothing. Each of the 117 is recorded with a reason
+in `mutation-survivors.json` and is a case still to be written. CI fails on a
+survivor that is not recorded, and on a recorded one that a case has since
+locked. On a pull request CI also runs the base branch's suites against the
+change's scripts, so a case deleted or flipped in the same diff still judges it.
 
 ## What's in here
 
@@ -109,6 +116,12 @@ api-and-interface-design, state-management, frontend-design, ux-ui-patterns,
 stripe-best-practices, saas-production-security, ui-ux-pro-max.
 
 34 skills total (21 lenses + 1 orchestrator + 12 craft).
+
+**Two worker definitions** (`agents/`, installed to `.claude/agents/`). The orchestrator
+spawns each lens and each verification as a Claude Code subagent that holds `Read`,
+`Grep` and `Glob` and no other tool, so on a host that loads the definitions those
+workers cannot edit code or run a command. The orchestrator keeps its own tools and is
+held to report mode by instruction.
 
 `ui-ux-pro-max` is a data-driven design intelligence toolkit with searchable
 CSV databases (161 color palettes, 57 font pairings, 67+ UI styles, 25 chart

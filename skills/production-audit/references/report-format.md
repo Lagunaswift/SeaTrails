@@ -5,9 +5,34 @@ This file is the contract for the final deliverable. Stage 5 produces `report.js
 ## The two closing scripts, in order
 
 1. **Gate.** `node .claude/skills/production-audit/scripts/audit-check.mjs <audit-dir> [--repo <path>]` must exit zero. Pass `--repo` whenever the target repo is on disk — it validates every cited file and line against reality.
-2. **Render.** `node .claude/skills/production-audit/scripts/render-report.mjs <audit-dir> --repo <path> --assurance <evidence-dir> > report.md` generates the human-readable report *from* the validated `report.json`. Never hand-write `report.md`, and never edit the rendered file — every count a reader trusts is computed from the gated data so the prose cannot diverge. To change the report, change `report.json` (then re-gate) or the renderer (then see `run-tests.mjs`).
+2. **Render.** `node .claude/skills/production-audit/scripts/render-report.mjs <audit-dir> --repo <path> --assurance <evidence-dir> > report.md` generates the human-readable report *from* the validated `report.json`. Never hand-write `report.md`, and never edit the rendered file — every count a reader trusts is computed from the gated data so the prose cannot diverge. To change the report, change `report.json` (then re-gate) or the renderer (then see `run-tests.mjs`). Before handing the report over, check the file with `--verify` (below).
+
+Where the session transcripts are to hand, run `audit-transcript.mjs` before the gate and pass its output with `--transcript-audit <file>`: the gate then also fails on a finding a worker returned that never reached the ledger and, when the audit was run with `--repo`, on a file counted as examined that its worker read in part and on a lens whose worker never received its `SKILL.md` (`ledger-and-reconciliation.md`, "The transcript audit"). It fails as well on a write that landed in the target while the audit was in report mode, and on a `report.md` written by anything but the renderer's own command: redirect the renderer straight onto `report.md`, because a render to another file copied across is reported as a hand-write. Without the option the gate takes the ledger as given and says the transcripts were not audited.
 
 The report is not delivered until the harness exits zero. There is no "mostly passed".
+
+## Verifying a delivered `report.md`
+
+Run the renderer again with the options the report was rendered with, plus `--verify`:
+
+```
+node .claude/skills/production-audit/scripts/render-report.mjs <audit-dir> --repo <path> --assurance <evidence-dir> --verify
+```
+
+It gates a snapshot of `report.json` and the ledger as a render does, renders it, and compares the result byte for byte with the `report.md` beside `report.json`. It writes nothing: stdout stays empty and the verdict goes to stderr. Do not redirect it onto `report.md`. The shell empties the file before the command runs, the verify then fails, and the transcript audit reports the redirect as a write the renderer did not make.
+
+| Exit | Meaning |
+|---|---|
+| 0 | `report.md` is the render of `report.json`, byte for byte |
+| 1 | the bytes differ, and the message names the first line that differs; or the gate fails on the snapshot |
+| 2 | `report.md`, `report.json` or the ledger cannot be read, or an argument is wrong |
+
+- **Matching means the same bytes.** The renderer prints UTF-8 with LF line endings and one final newline. A `report.md` converted to CRLF, or one that lost its final newline, fails, and the message names the cause; nothing is normalised. A copy or checkout that converts line endings breaks the match, so keep the file's bytes (in Git, `report.md -text` in `.gitattributes`).
+- **No matching `report.json`.** With none beside `report.md` the verify exits 2. With one that renders to something else, because it changed after the render or `report.md` came from another audit, it exits 1.
+- **The same inputs.** The render depends on its options and on what the gate reads. Verify with the same `--repo`, `--assurance` or `--legacy`, against the repository at the audited state and the same evidence directory. A verify with other inputs fails without showing that anyone edited the file: it shows only that the file is not the render of those inputs.
+- **Deterministic as measured.** The renderer reads no clock, locale, environment variable or working directory, and prints no path of its snapshot. On Node 22 one report rendered under two time zones, two locales, three working directories, another `TMPDIR` and relative paths gave one SHA-256, in `--legacy` mode and with `--repo` and `--assurance` over a report holding a probe. No other Node version or platform was tried.
+- **Who runs it.** The operator, before handing the report over, and any CI job that holds the audit directory, the repository at the audited commit and the evidence directory. This repository commits no audit output, so its own CI runs the command only through the `verify:` cases of `run-tests.mjs`.
+- **What it does not show.** Who wrote the file: a `report.md` equal to the render passes, however it was made. The transcript audit answers that. The gate does not compare `report.md` with `report.json`: the gate runs before `report.md` exists, and the renderer calls the gate on its snapshot.
 
 ## What `report.json` must contain
 
@@ -16,7 +41,7 @@ One JSON object with these top-level keys (the harness and renderer read exactly
 | Key | Required | Content |
 |---|---|---|
 | `scope` | yes | `app` (name), `lenses_selected[]`, `lenses_run[]`, `lenses_deferred[]`, `partial` (bool), `excluded_not_applicable` (`{lens: reason}`), `compliance_duty_in_scope` (bool, when relevant). Every selected lens must end in run or deferred — a lens in neither fails the roll-call. |
-| `stack_profile` | yes (Stage 0) | `language`, `framework`, `datastore`, plus `data_classes[]` — the field the compliance-duty gate keys off. |
+| `stack_profile` | yes (Stage 0) | `language`, `framework`, `datastore`, plus `data_classes[]` — the field the compliance-duty gate keys off. Under `assurance_version: 2`, when `data_classes` holds no regulated class, `data_class_searches[]` cites the six regulated-field searches that back it (`stack-adaptation.md`). |
 | `coverage` | yes | `files_total`, `files_examined` (both numbers — the denominator), `areas_total`, and the lens×area `matrix[]` with a row per run lens (see `coverage-matrix.md`). Any file shortfall requires `scope.partial: true`; a run lens without a matrix row, or a row for a lens that never ran, fails the gate. |
 | `reconciliation` | yes | `{raw, reported, merged, dropped}` — must match the actual counts and satisfy `raw = reported + merged + dropped`. |
 | `findings` | yes | The reported set: full canonical-schema records (`finding-schema.md`) with `verification` filled. |

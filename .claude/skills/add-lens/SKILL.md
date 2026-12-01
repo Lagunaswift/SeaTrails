@@ -84,6 +84,8 @@ node .claude/skills/release-check/scripts/check-consistency.mjs    # catches any
 
 The consistency check cross-references the harness enums, the schema enums and prefix table, the registry entries, the directories on disk, and the README/ARCHITECTURE counts. If it is green and the tests are green, the lens is registered.
 
+A lens edits `audit-check.mjs` and the orchestrator's references, so the pull request also meets `check-diff.mjs`: the cases in step 9 satisfy its rule that a gate change adds a case, and it asks for a line in `docs/HANDOVER.md` or a record in `docs/decisions/` (`release-check`, section 2).
+
 ## Renaming a lens
 
 Same list, in reverse care: the lens enum value is load-bearing (it appears in every finding), so a rename touches every registration point *plus* any test case using the old name. Grep for the old name across the whole repo — including `docs/` and `.claude/` — before declaring done, and run the consistency checker: its registry-path, frontmatter, and contract checks each catch a different class of missed reference. (The suite's two legacy mismatches were resolved this way on 2026-07-02: seo-discoverability's frontmatter aligned to its directory, and the `UX-UI` directory renamed to `ux-ui-patterns` with a full reference sweep.)

@@ -1,10 +1,11 @@
 # Never commit real audit output or anything that names a live app.
 # Exceptions: the report *format contract* is product documentation, and the
-# two fixture reports are invented worked examples run by the test suite.
+# fixture reports are invented worked examples run by the test suites.
 *report*.json
 *report*.md
 !skills/production-audit/references/report-format.md
 !skills/production-audit/scripts/fixtures/*/report.json
+!skills/production-audit/scripts/fixtures/transcript/*/audit/report.json
 /reports/
 /runs/
 /output/

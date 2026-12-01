@@ -42,6 +42,14 @@ A finding's `confidence_type` (see `finding-schema.md`) changes how you verify i
 
 On a broad sweep, the *majority* of findings are typically reasoning-typed mediums and lows — inferences the harness does not force you to verify (only crit/high must be verified or capped). They are real candidate issues worth a backlog, but they are **not confirmed defects**, and the report must not let the raw total imply they are. A run with 290 findings where 194 are reasoning-typed has not found 290 confirmed problems; it has found a few dozen verified gating defects and a long backlog of inferences to confirm. The headline must reflect that split (see "lead with the gating set" in `report-format.md`): lead with the verified critical/high count — the set that actually gates shipping — and present the reasoning mediums/lows honestly as a backlog with its confidence composition stated, never as a single inflated "N findings" number. Posting the raw total as if every entry were a confirmed defect is the inflated-count failure; hold the line against it here, where the confidence types are assigned.
 
+## Who verifies: the `seatrial-verifier` worker
+
+Spawn each verification as the subagent `seatrial-verifier`, by that name, and never as the worker that produced the finding. Its definition (`.claude/agents/seatrial-verifier.md`) holds `Read`, `Grep` and `Glob`, so a verifier cannot edit the code it is judging, write its own verdict into `report.json` or run anything. Pass it the finding as a full schema record, the stack profile and whether the audit uses the capture protocol.
+
+It returns one object per finding as JSON text: the `verification` block, the severity its reading supports, a drop reason for a refuted finding, the review record's fields under the capture protocol, and any observation specification it wants run. The orchestrator copies the block into the finding, moves a refuted finding to `report.dropped` with the reason, computes the hashes and writes `reviews.json`. Copy the verdict as returned: one the orchestrator has reworded is no longer the verifier's.
+
+Where the host cannot spawn `seatrial-verifier`, the fallback in `running-the-lenses.md` applies: the worker is unrestricted, and the report's `limitations` says so.
+
 ## Verify every critical and high finding
 
 For each finding rated critical or high (the ones that will drive action), go back to the cited code and test the claim adversarially:
@@ -109,6 +117,8 @@ Two kinds of claim cannot be settled by quoting a line. An absence claim ("no ow
 Use them to try to refute the finding, as the rest of this stage does. A probe that conforms is evidence against the claim and stays on the record: the gate fails a report that leaves out any recorded observation, a verified finding whose only real probe conformed, or a dropped finding that was reproduced. Set `verification.basis` to what the records support and no higher. Where the environment cannot run the check, record it as unavailable and name the gap.
 
 An observation does not replace the source citation or the independent review. It adds evidence whose errors are not the reviewer's reading errors.
+
+A verifier cannot record one. It returns the specification, with the full text of any probe and control file, and the orchestrator saves them outside the audited repository and runs `observe.mjs`. Give the resulting record to a verifier before the verdict is final: the `observation_review` is a judgement about what was run, and the worker that drafted a probe has not seen its result.
 
 ## Captured evidence for new audits
 

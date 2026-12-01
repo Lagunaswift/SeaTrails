@@ -44,6 +44,8 @@ How the production-audit orchestrator is wired: the pipeline, every lens, the ma
 
 **Honest boundary:** Stages 0–5 are executed by an *agent* (discipline). The two scripts machine-*gate* and machine-*render* the result — they don't run the audit. There is no single end-to-end command; the agent walks the stages, the scripts validate and render the artifacts it writes.
 
+**Who holds which tools:** the orchestrator spawns Stage 2 lenses as the subagent `seatrial-lens` and Stage 4 verifications as `seatrial-verifier`. Both are defined in `.claude/agents/` with `Read`, `Grep` and `Glob` only. They return findings and verdicts as text; the orchestrator appends to the ledger, writes `report.json` and runs every script. The restriction is the host's to enforce: it holds where Claude Code loads the definitions and the orchestrator spawns by name (ADR 0020). Whether the orchestrator appended what the workers returned is checked after the run, from the session transcripts, by `audit-transcript.mjs` (ADR 0021).
+
 ---
 
 ## The lenses (21)
@@ -76,7 +78,7 @@ Atomic lenses scan the code; the two **synthesis** lenses run last and consume t
 
 **Conditional deepener:** when Stage 0 detects **Stripe**, code-audit's Security/Correctness passes also apply **`stripe-best-practices`** (webhook signatures, idempotency, key handling, subscription-state). Findings carry `SEC`/`COR` prefixes, tagged `also_seen_by_lenses:["stripe-best-practices"]`.
 
-**Compliance has two triggers (Lens 14):** SOC 2 *certification readiness* is keyed off a stated goal and is deferrable; the *data-protection duty* (an impact assessment + heightened lawful basis + disposal duties, under whichever framework governs the data — GDPR, HIPAA, PCI-DSS, COPPA, CCPA/CPRA…) is keyed off `stack_profile.data_classes` and is **mandatory** when a regulated class is present — in scope by data class, not by stated goal, and harness-enforced (framework-agnostic). Regulated data classes also elevate **data-privacy** (Lens 5) to priority 1.
+**Compliance has two triggers (Lens 14):** SOC 2 *certification readiness* is keyed off a stated goal and is deferrable; the *data-protection duty* (an impact assessment + heightened lawful basis + disposal duties, under whichever framework governs the data — GDPR, HIPAA, PCI-DSS, COPPA, CCPA/CPRA…) is keyed off `stack_profile.data_classes` and is **mandatory** when a regulated class is present — in scope by data class, not by stated goal, and harness-enforced (framework-agnostic). Under `assurance_version: 2` a `data_classes` with no regulated class is itself checked: the report cites six replayed searches for the regulated rows' field names, and a match fails it (`stack-adaptation.md`). Regulated data classes also elevate **data-privacy** (Lens 5) to priority 1.
 
 ---
 
@@ -111,12 +113,36 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
                            a legal data-protection duty excluded as not-applicable when a regulated
                            data class is present, bad prefixes, malformed report.
 
- scripts/run-tests.mjs   → regression suite locking every closed bypass. Must stay green.
+ scripts/run-tests.mjs   → regression suite: a case for each closed bypass. Must stay green.
+
+ scripts/mutate-gate.mjs → the mutation check. In a temporary copy it removes one refusal at a time
+                           from audit-check.mjs and observation.mjs (a whole check function, or one
+                           failure site) and runs the suites. A removal that flips nothing is a
+                           survivor; mutation-survivors.json records each known one with a kind and
+                           a reason, and an unrecorded or stale entry fails the run.
+
+ scripts/audit-transcript.mjs → the transcript audit, run after the audit. It reads the session
+                           transcripts the host wrote and reports a finding a worker returned that
+                           the ledger does not hold, and a write to the ledger that was not an
+                           append. Given --repo it also derives which files each actor read whole
+                           (an actor is the session or a worker, named by the host's file), reports
+                           a file listed as examined and read in part, and a lens whose worker never
+                           received its SKILL.md. It reports a write that landed in the target in
+                           report mode, a report.md written by anything but the renderer's own
+                           command and, given --packet, a benchmark worker's read outside its
+                           packet. It lists every execution of target code with how its approval
+                           was established, and prints one count per class of the maintainers'
+                           watch list. The gate takes its output through
+                           --transcript-audit and checks capture receipts against those reads;
+                           without it the ledger is taken as given. Unverified (a format it does
+                           not know) is never clean (references/ledger-and-reconciliation.md).
 
  scripts/observe.mjs     → records an observation against the captured snapshot: a replayable search,
  scripts/observation.mjs   or a probe run in a temporary copy with an optional control change. The gate
                            replays searches, re-derives probe results and checks each finding's
                            verification.basis against the records (references/observation-contract.md).
+                           A probe runs only under the operator's SEATRIAL_ALLOW_PROBES; without it the
+                           tool refuses before anything executes.
 
  scripts/export-findings.mjs → gated, sealed findings bundle for another tool
                              (references/findings-interchange.md).
@@ -125,7 +151,8 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
                              a reader trusts are computed from data and cannot diverge. Leads with the
                              GATING SET (verified crit/high) not the raw total; collapses re-narrated
                              attack chains into their root-cause finding so the tier counts DISTINCT
-                             defects, not findings.
+                             defects, not findings. With --verify it renders again and compares the
+                             bytes with the delivered report.md, writing nothing.
 
  stack-adaptation.md    →  Stage 0 stack profile + cross-stack translation (Firestore↔SQL, adds SQLi
                            on SQL stacks, etc.) + DATA-CLASS detection (special-category/financial/
@@ -194,7 +221,13 @@ Every skill participates in an audit run or in the fix phase that follows it.
     ├── benchmark.mjs, benchmark/    detection corpora, scorer, run records
     ├── test-assurance.mjs, test-observation.mjs, test-benchmark.mjs   integration suites
     ├── run-tests.mjs               regression suite (every closed bypass, incl. chain root-cause + data-class duty)
-    └── fixtures/{pass,fail,observation}/   worked examples (a valid audit, a broken one, a web journey probe)
+    ├── mutate-gate.mjs, mutation-survivors.json, test-mutate.mjs   mutation check, its survivor record, its self-test
+    ├── audit-transcript.mjs, test-transcript.mjs   post-run transcript audit (returned findings against the ledger, whole reads per actor, skill receipt, writes into the target, report.md, packet reads, executions) and its suite
+    └── fixtures/{pass,fail,observation,transcript}/   worked examples (a valid audit, a broken one, a web journey probe, synthetic sessions)
+
+.claude/agents/
+├── seatrial-lens.md                 Stage 2 worker: one lens, read tools only, returns findings as JSONL text
+└── seatrial-verifier.md             Stage 4 worker: read tools only, returns verdicts as JSON text
 ```
 
 

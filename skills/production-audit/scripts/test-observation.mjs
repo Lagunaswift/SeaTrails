@@ -16,10 +16,10 @@
 // Every rejection below is evidence that is missing, stale, altered,
 // inapplicable or contradicted. The gate must fail closed on each.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { hash, canonical, findingHash } from './assurance.mjs';
@@ -27,6 +27,10 @@ import { observe, changedLines } from './observation.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'seatrial-observation-'));
+// A probe runs only under the operator's allow (observation-contract.md, "Who decides that a probe
+// runs"). Every repository this suite probes is built under root, so its run carries an allow for
+// root. The checks of the allow itself set, replace or remove it per call.
+process.env.SEATRIAL_ALLOW_PROBES = root;
 let count = 0;
 const ok = (name) => { count++; if (process.env.VERBOSE) console.log(`✔  ${name}`); };
 
@@ -87,19 +91,21 @@ const finding = (id, file, over = {}) => ({ id, lens: 'code-audit', category: id
 const withVerification = (f, extra) => ({ ...f, verification: { ...f.verification, ...extra } });
 
 let serial = 0;
-function scenario() {
-  const evidence = join(root, `evidence-${++serial}`);
+// A scenario audits the shared repository unless it is handed another one and its files.
+function scenario(target = repo, files = FILES) {
+  const own = ++serial; // names this scenario's directories, so two scenarios can be open at once
+  const evidence = join(root, `evidence-${own}`);
   const cli = (script, ...args) => execFileSync(process.execPath, [join(here, script), ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
-  cli('capture-source.mjs', 'init', repo, evidence);
-  for (const file of FILES) { cli('capture-source.mjs', 'read', repo, evidence, 'author', 'audit', 'code-audit', file); cli('capture-source.mjs', 'read', repo, evidence, 'verifier', 'review', 'code-audit', file); }
+  cli('capture-source.mjs', 'init', target, evidence);
+  for (const file of files) { cli('capture-source.mjs', 'read', target, evidence, 'author', 'audit', 'code-audit', file); cli('capture-source.mjs', 'read', target, evidence, 'verifier', 'review', 'code-audit', file); }
   const manifest = JSON.parse(readFileSync(join(evidence, 'manifest.json'), 'utf8'));
   const lastReceipt = (name) => { const text = existsSync(join(evidence, name)) ? readFileSync(join(evidence, name), 'utf8').trim() : ''; return text ? JSON.parse(text.split('\n').pop()).receipt_sha256 : hash(canonical(manifest)); };
   let specs = 0;
   const record = (spec, files = {}) => {
-    const dir = join(root, `spec-${serial}-${++specs}`); mkdirSync(dir);
+    const dir = join(root, `spec-${own}-${++specs}`); mkdirSync(dir);
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
     writeFileSync(join(dir, 'spec.json'), JSON.stringify({ actor: 'verifier', ...spec }));
-    return observe(repo, evidence, join(dir, 'spec.json'));
+    return observe(target, evidence, join(dir, 'spec.json'));
   };
   const probe = (subject, file, source, over = {}, extra = {}) => record({ kind: 'execution', surface: 'process', fidelity: 'real', subject,
     claim: `Behaviour of ${file} against its contract.`, targets: [file], probe: { files: ['probe.mjs'], command: [process.execPath, '{probe}/probe.mjs'] }, ...over },
@@ -107,8 +113,8 @@ function scenario() {
   const gate = ({ findings = [], dropped = [], ledger = null, version = 2, coverage = {}, reviewOver = () => {}, reportOver = {} }) => {
     const raw = ledger || [...findings, ...dropped.map(d => d.raw)];
     const report = { assurance_version: version, scope: { lenses_selected: ['code-audit'], lenses_run: ['code-audit'] },
-      coverage: { files_total: FILES.length, files_examined: FILES.length, receipt_head: lastReceipt('reads.jsonl'), areas_total: 1,
-        matrix: [{ lens: 'code-audit', files: FILES }], ...(version === 2 ? { observation_head: lastReceipt('observations.jsonl') } : {}), ...coverage },
+      coverage: { files_total: files.length, files_examined: files.length, receipt_head: lastReceipt('reads.jsonl'), areas_total: 1,
+        matrix: [{ lens: 'code-audit', files }], ...(version === 2 ? { observation_head: lastReceipt('observations.jsonl') } : {}), ...coverage },
       findings, dropped: dropped.map(({ raw: _raw, ...d }) => d),
       reconciliation: { raw: raw.length, reported: findings.length, merged: 0, dropped: dropped.length },
       remediation_order: findings.filter(f => f.severity === 'high').map(f => ({ id: f.id, reason: 'Close the demonstrated defect.' })), ...reportOver };
@@ -118,10 +124,10 @@ function scenario() {
       observation_review: 'The probe imports the cited module from the snapshot and calls the exported function; it shows this input only.',
       citations: [{ file: f.location.file, start: 2, end: 2, quote: SOURCES[f.location.file].split('\n')[1] }] }; reviewOver(r); return r; };
     writeFileSync(join(evidence, 'reviews.json'), JSON.stringify([...findings.filter(f => f.verification.status === 'verified').map(f => review(f, 'supported')), ...dropped.map(d => review(d.raw, 'refuted'))]));
-    const audit = join(root, `audit-${serial}-${++specs}`); mkdirSync(audit);
+    const audit = join(root, `audit-${own}-${++specs}`); mkdirSync(audit);
     writeFileSync(join(audit, 'report.json'), JSON.stringify(report));
     writeFileSync(join(audit, 'raw-findings.jsonl'), raw.map(f => JSON.stringify(f)).join('\n'));
-    const res = spawnSync(process.execPath, [join(here, 'audit-check.mjs'), audit, '--repo', repo, '--assurance', evidence, '--json'], { encoding: 'utf8' });
+    const res = spawnSync(process.execPath, [join(here, 'audit-check.mjs'), audit, '--repo', target, '--assurance', evidence, '--json'], { encoding: 'utf8' });
     return { ...JSON.parse(res.stdout), audit };
   };
   return { evidence, record, probe, gate };
@@ -363,6 +369,72 @@ step('state kept in the probe directory', 'fresh', again ? 'stale' : 'fresh');\n
     assert.throws(() => s.record({ kind: 'search', subject: 'x', claim: 'x', targets: ['src/none.mjs'], search: { pattern: 'a', expect: 'absent' } }), /inventoried/); ok('a target outside the inventory is refused');
   }
 
+  // ---- a declared absence of regulated data is backed by replayed searches -------------
+  // Under version 2, data_classes with no regulated class cites one search per regulated row of
+  // stack-adaptation.md, each with the pattern the gate pins, over the whole inventory, holding
+  // "absent" on replay. The patterns are written out here so that a change to the gate's list
+  // fails this suite until the list here, and the reference, move with it.
+  {
+    const FIELD_SEARCHES = [
+      String.raw`symptom|diagnosis|medication|therapy|safeguarding|self.?harm|mental.?health|body.?weight|\bhrv|hrv\b|mood`,
+      String.raw`ethnicity|religion|sexuality|sexual.?orientation|politics|trade.?union|biometric|genetic`,
+      String.raw`date.?of.?birth|birth.?date|\bdob|dob\b|is[_-]?minor|parental.?consent|school`,
+      String.raw`\biban|iban\b|account.?number|sort.?code|card.?number|income`,
+      String.raw`\bssn|ssn\b|national.?id|passport|driver.?licen[cs]e`,
+      String.raw`latitude|longitude`,
+    ];
+    const build = (name, sources) => {
+      const dir = join(root, name);
+      mkdirSync(join(dir, 'src'), { recursive: true });
+      execFileSync('git', ['init', '-q', dir]);
+      for (const [file, text] of Object.entries(sources)) writeFileSync(join(dir, file), text);
+      execFileSync('git', ['-C', dir, 'add', '.']);
+      return dir;
+    };
+    const PROFILE = `export const fields = { name: 'string', dateOfBirth: 'date' };\n`;
+    const PLAIN = `export const add = (a, b) => a + b;\n`;
+    const dob = scenario(build('dob-repo', { 'src/profile.mjs': PROFILE }), ['src/profile.mjs']);
+    const plain = scenario(build('plain-repo', { 'src/app.mjs': PLAIN }), ['src/app.mjs']);
+    const search = (s, target, pattern, over = {}, subject = 'data-classes') => s.record({ kind: 'search', subject, claim: 'No field of this regulated class is in the inventory.',
+      targets: [target], search: { pattern, flags: 'i', expect: 'absent', ...over } }).id;
+    // Cites `ids` for the stack profile; every other recorded observation goes to coverage.other_observations.
+    const declare = (s, classes, ids, all, reportOver = {}) => {
+      const rest = all.filter(id => !ids.includes(id));
+      return s.gate({ reportOver: { stack_profile: { language: 'javascript', data_classes: classes, data_class_searches: ids }, ...reportOver }, coverage: rest.length ? { other_observations: rest } : {} });
+    };
+    rejects('undeclared regulated data: a date-of-birth field, data_classes empty and no search cited', dob.gate({ reportOver: { stack_profile: { language: 'javascript', data_classes: [] } } }),
+      /data-classes: .*no children search is cited/);
+    const dobIds = FIELD_SEARCHES.map(p => search(dob, 'src/profile.mjs', p));
+    rejects('undeclared regulated data: the six searches cited, the children search matched the date-of-birth field', declare(dob, [], dobIds, dobIds),
+      /data-classes: OBS-003, the children search, found 1 match/);
+    rejects('undeclared regulated data: data_classes ["personal"] over the date-of-birth field', declare(dob, ['personal'], dobIds, dobIds), /data-classes: OBS-003, the children search, found 1 match/);
+    rejects('undeclared regulated data: data_classes written as a string, not a list', declare(dob, 'none', [], dobIds), /data-classes: .*no children search is cited/);
+    accepts('declared regulated data: the date-of-birth field declared as children, with the duty in scope, needs no search', declare(dob, ['children'], [], dobIds, { scope: { lenses_selected: ['code-audit'], lenses_run: ['code-audit'], compliance_duty_in_scope: true } }));
+
+    const ids = FIELD_SEARCHES.map(p => search(plain, 'src/app.mjs', p));
+    const passed = accepts('no regulated field: data_classes empty, the six searches cited and holding', declare(plain, [], ids, ids));
+    assert.equal(passed.assurance.observations.filter(o => o.subject === 'data-classes').length, 6); ok('the six searches are listed among the gate\'s observations');
+    accepts('no regulated field: data_classes ["personal"], the six searches cited and holding', declare(plain, ['personal'], ids, ids));
+    const without = (i, id) => ids.map((x, j) => j === i ? id : x).filter(Boolean);
+    const all = [...ids];
+    rejects('undeclared regulated data: one class\'s search left out', declare(plain, [], without(5, null), all), /data-classes: .*no precise-location search is cited/);
+    const unavailable = plain.record({ kind: 'execution', surface: 'process', fidelity: 'real', subject: 'data-classes', claim: 'No location field is held.', targets: ['src/app.mjs'], unavailable: 'Not a search.' }).id;
+    all.push(unavailable);
+    rejects('undeclared regulated data: an observation that is not a search cited in place of one', declare(plain, [], without(5, unavailable), all), /data-classes: .*no precise-location search is cited/);
+    const subset = search(plain, 'src/app.mjs', FIELD_SEARCHES[2].replace('|school', '')); all.push(subset);
+    rejects('undeclared regulated data: a search over the children list with one pattern removed', declare(plain, [], without(2, subset), all), /data-classes: .*no children search is cited/);
+    const present = search(plain, 'src/app.mjs', FIELD_SEARCHES[2], { expect: 'present' }); all.push(present);
+    rejects('undeclared regulated data: the children search recorded with expect present', declare(plain, [], without(2, present), all), /data-classes: OBS-\d+, the children search, is not the pinned search \(expect present\)/);
+    const narrowed = search(plain, 'src/app.mjs', FIELD_SEARCHES[2], { include: ['lib/'] }); all.push(narrowed);
+    rejects('undeclared regulated data: the children search narrowed by include to part of the inventory', declare(plain, [], without(2, narrowed), all), /data-classes: OBS-\d+, the children search, is not the pinned search \(include lib\/\)/);
+    const exact = search(plain, 'src/app.mjs', FIELD_SEARCHES[2], { flags: '' }); all.push(exact);
+    rejects('undeclared regulated data: the children search run case-sensitive', declare(plain, [], without(2, exact), all), /data-classes: OBS-\d+, the children search, is not the pinned search \(flags ""\)/);
+    const borrowed = search(plain, 'src/app.mjs', FIELD_SEARCHES[2], {}, 'exploratory'); all.push(borrowed);
+    rejects('undeclared regulated data: a search recorded for another subject', declare(plain, [], without(2, borrowed), all), /was recorded for exploratory, not for this entry/);
+    const unjudged = accepts('no stack profile under version 2: not judged, and the gate says so', plain.gate({ coverage: { other_observations: all } }));
+    assert.match(unjudged.warnings.join('\n'), /data-classes: .*declares no stack_profile\.data_classes/); ok('the warning names the missing data_classes');
+  }
+
   // ---- website evidence modes ---------------------------------------------------------
   {
     const s = scenario();
@@ -398,6 +470,79 @@ step('state kept in the probe directory', 'fresh', again ? 'stale' : 'fresh');\n
     writeFileSync(join(repo, 'src/redirect.mjs'), VULNERABLE);
     const cli = spawnSync(process.execPath, [join(here, 'observe.mjs'), repo, s.evidence], { encoding: 'utf8' });
     assert.equal(cli.status, 2); assert.match(cli.stderr, /usage/); ok('the command refuses incomplete arguments');
+  }
+  // ---- a probe runs only where the operator allowed execution ------------------------
+  {
+    const s = scenario();
+    const marker = join(root, 'marker.txt');
+    const MARKER_PROBE = `${PREAMBLE}appendFileSync(process.env.MARKER, 'ran\\n');\nstep('the allow reaches the probe', 'absent', process.env.SEATRIAL_ALLOW_PROBES ?? 'absent');\n`;
+    let specs = 0;
+    const write = (spec) => { const dir = join(root, `allow-spec-${++specs}`); mkdirSync(dir); writeFileSync(join(dir, 'probe.mjs'), MARKER_PROBE); writeFileSync(join(dir, 'spec.json'), JSON.stringify(spec)); return join(dir, 'spec.json'); };
+    const PROBE_SPEC = { kind: 'execution', surface: 'process', fidelity: 'real', actor: 'verifier', subject: 'exploratory', claim: 'The probe runs.', targets: ['src/quota.mjs'],
+      probe: { files: ['probe.mjs'], command: [process.execPath, '{probe}/probe.mjs'] }, env: { MARKER: marker } };
+    const probeSpec = write(PROBE_SPEC);
+    const envWith = (allow) => { const env = { ...process.env }; delete env.SEATRIAL_ALLOW_PROBES; if (allow !== undefined) env.SEATRIAL_ALLOW_PROBES = allow; return env; };
+    const cli = (allow, spec = probeSpec) => spawnSync(process.execPath, [join(here, 'observe.mjs'), repo, s.evidence, spec], { encoding: 'utf8', env: envWith(allow) });
+    const nothingRan = (name, res, why) => {
+      assert.equal(res.status, 2, `${name}: ${res.stdout}${res.stderr}`); assert.equal(res.stdout, '', name);
+      assert.match(res.stderr, /^probe refused: .*SEATRIAL_ALLOW_PROBES.*Nothing was executed\.\n$/, name); assert.match(res.stderr, why, name);
+      assert.match(res.stderr, /the operator's decision: set SEATRIAL_ALLOW_PROBES to the repository, or a directory above it, in the environment that starts the session/, name);
+      assert.equal(existsSync(marker), false, `${name}: the probe ran`);
+      assert.equal(existsSync(join(s.evidence, 'observations.jsonl')), false, name); assert.equal(existsSync(join(s.evidence, 'observations')), false, name);
+      ok(`no operator allow, ${name}: the probe is refused, nothing is executed and nothing is recorded`);
+    };
+    mkdirSync(join(root, 'elsewhere')); mkdirSync(join(root, 'rep'));
+    writeFileSync(join(root, 'a-file'), '');
+    nothingRan('the variable unset', cli(undefined), /SEATRIAL_ALLOW_PROBES is not set/);
+    nothingRan('the variable empty', cli(''), /SEATRIAL_ALLOW_PROBES is not set/);
+    nothingRan('a relative directory', cli('repo'), /must be an absolute directory, and is "repo"/);
+    nothingRan('a directory that does not exist', cli(join(root, 'no-such-directory')), /names no directory/);
+    nothingRan('a file, not a directory', cli(join(root, 'a-file')), /names no directory/);
+    nothingRan('a directory that does not hold the repository', cli(join(root, 'elsewhere')), /elsewhere, which does not hold/);
+    nothingRan('a directory whose name the repository\'s path only begins with', cli(join(root, 'rep')), /rep, which does not hold/);
+    nothingRan('the repository\'s own source directory, which sits below the repository', cli(join(repo, 'src')), /src, which does not hold/);
+    nothingRan('an allow given as a flag value', cli('1'), /must be an absolute directory, and is "1"/);
+    {
+      delete process.env.SEATRIAL_ALLOW_PROBES;
+      try { assert.throws(() => observe(repo, s.evidence, probeSpec), /^Error: probe refused: SEATRIAL_ALLOW_PROBES is not set/); } finally { process.env.SEATRIAL_ALLOW_PROBES = root; }
+      assert.equal(existsSync(marker), false); assert.equal(existsSync(join(s.evidence, 'observations.jsonl')), false);
+      ok('no operator allow, observe() imported and called in-process: the same refusal, and nothing is executed');
+    }
+    // The nearest legitimate inputs: what executes nothing needs no allow.
+    const search = cli(undefined, write({ kind: 'search', actor: 'verifier', subject: 'exploratory', claim: 'The quota guard exists.', targets: ['src/quota.mjs'], search: { pattern: 'state\\.count >= limit', expect: 'present' } }));
+    assert.equal(search.status, 0, search.stderr); assert.deepEqual([JSON.parse(search.stdout).kind, JSON.parse(search.stdout).holds, 'approval' in JSON.parse(search.stdout)], ['search', true, false]);
+    ok('no operator allow: a search executes nothing and is recorded, with no approval printed');
+    const unavailable = cli(undefined, write({ kind: 'execution', surface: 'game', fidelity: 'real', actor: 'verifier', subject: 'exploratory', claim: 'The build runs.', targets: ['src/quota.mjs'], unavailable: 'No build of the game runs here.' }));
+    assert.equal(unavailable.status, 0, unavailable.stderr); assert.deepEqual([JSON.parse(unavailable.stdout).result, 'approval' in JSON.parse(unavailable.stdout)], ['unavailable', false]); assert.equal(existsSync(marker), false);
+    ok('no operator allow: a probe recorded as unavailable executes nothing and is recorded');
+    // With the allow, the probe runs, and the line printed for the transcript says by what allow.
+    const allowed = cli(repo);
+    assert.equal(allowed.status, 0, allowed.stderr);
+    const line = JSON.parse(allowed.stdout);
+    assert.deepEqual([line.id, line.result, line.approval], ['OBS-003', 'conforms', { source: 'SEATRIAL_ALLOW_PROBES', value: repo }]);
+    assert.equal(readFileSync(marker, 'utf8'), 'ran\n');
+    ok('an operator allow naming the repository: the probe runs, conforms, and the printed line carries the allow\'s source and value');
+    assert.equal('approval' in JSON.parse(readFileSync(join(s.evidence, 'observations.jsonl'), 'utf8').trim().split('\n').pop()), false);
+    ok('the allow is printed, not recorded: the observation record\'s format is unchanged');
+    assert.equal(cli(root).status, 0); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\n');
+    symlinkSync(root, join(root, 'link-to-root'));
+    const linked = cli(join(root, 'link-to-root'));
+    assert.equal(linked.status, 0, linked.stderr); assert.equal(JSON.parse(linked.stdout).approval.value, join(root, 'link-to-root')); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\nran\n');
+    ok('an operator allow naming a directory above the repository, directly or through a link, runs the probe');
+    // No path prompts: with stdin held open and nothing written to it, the tool still finishes.
+    const held = (allow) => new Promise((done, failed) => {
+      const child = spawn(process.execPath, [join(here, 'observe.mjs'), repo, s.evidence, probeSpec], { env: envWith(allow), stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '', err = '';
+      child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { err += d; });
+      const guard = setTimeout(() => { child.kill('SIGKILL'); failed(Error(`observe.mjs was still running after 60 s with stdin open (allow ${allow ?? 'unset'}): it is waiting for an answer`)); }, 60000);
+      child.on('close', (status) => { clearTimeout(guard); done({ status, out, err }); });
+    });
+    const refusedOpen = await held(undefined);
+    assert.equal(refusedOpen.status, 2); assert.match(refusedOpen.err, /^probe refused/); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\nran\n');
+    const ranOpen = await held(repo);
+    assert.equal(ranOpen.status, 0, ranOpen.err); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\nran\nran\n');
+    for (const file of ['observe.mjs', 'observation.mjs']) assert.doesNotMatch(readFileSync(join(here, file), 'utf8'), /process\.stdin|readline|\/dev\/tty/, file);
+    ok('no path prompts: with stdin held open the tool refuses, or runs the probe, and exits; neither file reads stdin or a terminal');
   }
   // ---- web journey example (needs the controller's browser library) -------------------
   let browser = 'skipped: no browser library resolves in this environment';

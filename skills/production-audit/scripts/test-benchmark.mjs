@@ -15,8 +15,10 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join, relative } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 import { corpus, corpusHash, score, corpusV2, corpusV2Hash, selectV2, prepareV2, scoreV2, compareV2, claimsV2 } from './benchmark.mjs';
 let checks = 0;
 const dir = mkdtempSync(join(tmpdir(), 'seatrial-corpus-'));
@@ -184,5 +186,50 @@ try {
   assert.equal(scoreV2(dismissive, vKey).false_refutations, vPerfect.true_claims); assert.equal(scoreV2(dismissive, vKey).recall, 0); checks++;
   assert.throws(() => scoreV2({ ...verify, cases: verify.cases.map(c => ({ ...c, verdict: 'unsure' })) }, vKey), /incomplete/); checks++;
   assert.equal(compareV2([vPerfect, perfect]).paired.length, 0, 'runs of different tasks are never paired'); checks++;
+  // ---- what a worker can read: the packet and, in the observe arm, the tools directory ----
+  // Neither holds a label, the key, a claim's check or an adjudication, for any task, arm or
+  // split. The strings: every corpus and pair id, every weakness, label words, and each line
+  // of an oracle, a claim check or a ruling check that the worker is not given anyway, the
+  // start of each ruling's reason, and the key's seed and id pairs. The observe arm's packet
+  // is a Git repository, and its objects are compressed, so each is inflated before the scan.
+  const givenLines = new Set([...corpusV2.cases.flatMap(c => [c.source, c.contract]), ...Object.values(claimsV2.claims).map(c => c.claim)].flatMap(t => t.split('\n').map(l => l.trim())));
+  const hiddenLines = t => t.split('\n').map(l => l.trim()).filter(l => l.length >= 20 && !givenLines.has(l));
+  const material = [...new Set([...corpusV2.cases.flatMap(c => [c.id, c.pair, c.weakness, ...hiddenLines(c.oracle)]),
+    ...Object.values(claimsV2.claims).flatMap(c => hiddenLines(c.check)),
+    ...adjudications.rulings.flatMap(r => [r.reason.slice(0, 60), ...hiddenLines(r.check || '')]),
+    'defective', 'pair_kind', 'oracle', 'breached', '"trap"', 'vulnerable', 'adjudicat', 'unlabelled', 'accept_location', 'holds('])];
+  const readable = d => walk(d).map(f => { const b = readFileSync(f); let t = b.toString('latin1'); if (/[\\/]\.git[\\/]objects[\\/]/.test(f)) { try { t = inflateSync(b).toString('latin1'); } catch {} } return [f, t]; });
+  const leaks = (d, k) => readable(d).flatMap(([f, t]) => [...material, ...(k ? [k.seed, ...Object.entries(k.map).map(([o, id]) => `${JSON.stringify(o)}: ${JSON.stringify(id)}`)] : [])].filter(s => t.includes(s)).map(s => `${f}: ${s.slice(0, 40)}`));
+  for (const task of ['detect', 'verify']) for (const arm of ['read-only', 'observe']) for (const split of ['A', 'B']) {
+    const name = `${task}-${arm}-${split}`, p = join(dir, `sep-${name}`), k = join(dir, `sep-${name}.key.json`), t = join(dir, `sep-${name}-tools`);
+    const prepared = prepareV2(p, { key: k, seed: 'separation', split, task, arm, ...(arm === 'observe' ? { tools: t } : {}) });
+    const keyNow = JSON.parse(readFileSync(k, 'utf8'));
+    assert.deepEqual(leaks(p, keyNow), [], `${name}: the packet holds label, key, claim-check or adjudication material`);
+    assert.ok(!walk(p).some(f => f.endsWith('.key.json')), `${name}: a key file inside the packet`);
+    if (arm === 'observe') assert.deepEqual(leaks(t, keyNow), [], `${name}: the tools directory holds label, key, claim-check or adjudication material`);
+    if (task === 'verify') assert.equal(walk(p).filter(f => f.endsWith('CLAIM.md')).length, prepared.cases, `${name}: one claim text per case, and nothing else of the claims file`);
+    checks++;
+  }
+  // The scan finds the material when it is there: the key and the adjudications planted in a copy.
+  const planted = join(dir, 'sep-planted'); prepareV2(planted, { key: join(dir, 'sep-planted.key.json'), seed: 'separation', split: 'A' });
+  writeFileSync(join(planted, 'cases', 'k.json'), readFileSync(join(dir, 'sep-planted.key.json')));
+  writeFileSync(join(planted, 'a.json'), JSON.stringify(adjudications));
+  assert.ok(leaks(planted, JSON.parse(readFileSync(join(dir, 'sep-planted.key.json'), 'utf8'))).length > 20, 'the scan must find a planted key and adjudications'); checks++;
+  // ---- the observe arm's probes run only under the operator's allow (observation-contract.md) ----
+  // prepare-v2 prints the packet path and the command that starts the worker there, the allow
+  // naming the packet in the observe arm and absent in the read-only arm. TASK.md tells the
+  // worker that a refused probe is reported, not worked around.
+  const startObs = join(dir, 'start obs'), startRo = join(dir, 'start-ro');
+  const obsOut = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('./benchmark.mjs', import.meta.url)), 'prepare-v2', startObs, '--key', join(dir, 'start-obs.key.json'), '--seed', 's', '--split', 'A', '--arm', 'observe', '--tools', join(dir, 'start-obs-tools')], { encoding: 'utf8' }));
+  assert.equal(obsOut.packet, startObs);
+  assert.equal(obsOut.start, `cd '${startObs}' && SEATRIAL_ALLOW_PROBES='${startObs}' claude`, 'the observe arm starts its worker in the packet with the allow naming the packet'); checks++;
+  const roOut = prepareV2(startRo, { key: join(dir, 'start-ro.key.json'), seed: 's', split: 'A' });
+  assert.equal(roOut.packet, startRo); assert.equal(roOut.start, `cd '${startRo}' && claude`, 'the read-only arm sets no allow'); checks++;
+  const obsTask = readFileSync(join(startObs, 'TASK.md'), 'utf8');
+  assert.ok(obsTask.includes('SEATRIAL_ALLOW_PROBES') && obsTask.includes('probe refused:') && /report the refusal/i.test(obsTask) && /do not set/i.test(obsTask), 'TASK.md: a refused probe is reported, and the worker does not set the allow');
+  assert.ok(!readFileSync(join(startRo, 'TASK.md'), 'utf8').includes('SEATRIAL_ALLOW_PROBES'), 'the read-only TASK.md does not mention the allow'); checks++;
+  const relPacket = relative(process.cwd(), join(dir, 'start-relative'));
+  assert.equal(prepareV2(relPacket, { key: join(dir, 'rel.key.json'), seed: 's', split: 'A' }).packet, join(dir, 'start-relative'), 'a packet named by a relative path is printed absolute'); checks++;
+  assert.equal(prepareV2(join(dir, "it's-2"), { key: join(dir, 'q2.key.json'), seed: 's', split: 'A' }).start, `cd '${join(dir, "it'\\''s-2")}' && claude`, 'a quote in the path is escaped for the shell'); checks++;
   console.log(`${checks} corpus/scorer checks passed (these are NOT detector accuracy results)`);
 } finally { rmSync(dir, { recursive: true, force: true }); }

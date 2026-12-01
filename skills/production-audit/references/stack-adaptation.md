@@ -50,6 +50,35 @@ Record every class that applies (an app can be `["special-category:health", "fin
 
 The same fields also **elevate `data-privacy` to priority 1** (`lens-registry.md` Lens 5) — special-category, financial, or children's data makes the privacy lens a high-stakes pass, not a routine one.
 
+### Backing a list with no regulated class (`assurance_version: 2`)
+
+Under `assurance_version: 2`, a `data_classes` that holds no regulated class, `[]` and `["personal"]` included, says the code holds no such data. The report backs that with six searches, one per regulated row of the table above. Record each with `observe.mjs` (`observation-contract.md`): subject `data-classes`, the pattern below exactly, flags `i`, no `include`, `expect: "absent"`. List their ids in `stack_profile.data_class_searches`. The gate replays each search and fails the report when one is missing, differs from this form, or matched. The patterns are fixed in `audit-check.mjs` (`REGULATED_FIELD_SEARCHES`), so a report cannot narrow them; the consistency checker holds this list to the gate's.
+
+<!-- regulated-field-searches -->
+```json
+[
+  { "data_class": "special-category:health", "pattern": "symptom|diagnosis|medication|therapy|safeguarding|self.?harm|mental.?health|body.?weight|\\bhrv|hrv\\b|mood" },
+  { "data_class": "special-category", "pattern": "ethnicity|religion|sexuality|sexual.?orientation|politics|trade.?union|biometric|genetic" },
+  { "data_class": "children", "pattern": "date.?of.?birth|birth.?date|\\bdob|dob\\b|is[_-]?minor|parental.?consent|school" },
+  { "data_class": "financial", "pattern": "\\biban|iban\\b|account.?number|sort.?code|card.?number|income" },
+  { "data_class": "government-id", "pattern": "\\bssn|ssn\\b|national.?id|passport|driver.?licen[cs]e" },
+  { "data_class": "precise-location", "pattern": "latitude|longitude" }
+]
+```
+
+One specification, as the controller saves it (`targets` names the schema or model files, or any inventoried file):
+
+```json
+{ "kind": "search", "actor": "controller", "subject": "data-classes", "claim": "No precise-location field is in the inventory.",
+  "targets": ["src/models/user.js"], "search": { "pattern": "latitude|longitude", "flags": "i", "expect": "absent" } }
+```
+
+When a search matches, read the locations its record lists. A field of that class: declare the class, which puts the data-protection duty in scope. A file that holds no code or data, such as prose that names the field: restart capture with that file excluded for a stated reason (`evidence-assurance.md`); the report prints every exclusion. A match is never answered by leaving the class out.
+
+How the list was chosen. Each entry is a signal from the table above. Eight signals are dropped or written as the compound field name, because code that holds no such data uses them as ordinary identifiers: `health` (health checks), `cycle` (lifecycle), `age` (page, message, storage), `orientation` (screen orientation), `union` (type and SQL unions), `balance` (load balancers), `transaction` (database transactions), and `card`/`pan` (layout cards; span, company), written as `card.?number`. Short tokens are bounded on one side so that `ssn` does not match inside `className` or `dob` inside `Adobe`. The list is split by row because one pattern holding all of it runs to 384 characters, and a search pattern holds 300.
+
+What the rule does not do. A report that leaves `data_classes` out is warned about and not judged. Once one regulated class is declared, the other rows are not searched for. A field named outside the list (`birthday`, `nhsNumber`) is not found. A file excluded from capture is not searched. The search sees text: it cannot tell a schema from prose that names the field, and a match in either fails the report.
+
 ## The translation table
 
 When a lens names a stack-specific mechanism, read it as the **generic question** and check the equivalent for the detected stack. The lens skills are correct about *what* to look for; this table maps the *where*.

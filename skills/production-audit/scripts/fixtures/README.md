@@ -32,8 +32,12 @@ The classic dressed-up-but-hollow report. The harness rejects it with four failu
 
 Fix all four (verify-or-cap, acknowledge or finish, add the matrix, add the order) and it gates clean — a useful exercise.
 
-Both apps are invented. Never put real audit output in this directory: `.gitignore` blocks `report.json`/`report.md` everywhere except these two fixture files, deliberately.
+Both apps are invented. Never put real audit output in this directory: `.gitignore` blocks `report.json`/`report.md` everywhere except these two fixture files and the reports of the transcript fixtures below, deliberately.
 
 ## observation/web-journey
 
 A worked `web` observation: a one-page site that accepts a double submission, the probe that drives a browser through the journey, and the control page. `test-observation.mjs` runs it when a browser library resolves in the controller's environment and skips it otherwise. See its own README and `references/observation-contract.md`.
+
+## transcript
+
+Twenty-two synthetic sessions in the format Claude Code 2.1.333 wrote. Twenty hold the ledger and report their run left behind, eleven of those with the repository the session read; two are benchmark worker sessions, which have no ledger. `test-transcript.mjs` runs `audit-transcript.mjs` over them and hands the result to the gate. They are generated from `transcript/build.mjs`; see the README beside it. Their apps and findings are invented too.

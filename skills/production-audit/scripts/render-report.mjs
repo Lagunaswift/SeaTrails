@@ -23,12 +23,18 @@
 //
 //   node render-report.mjs <audit-dir> --repo <repo> --assurance <evidence-dir>
 //   node render-report.mjs <historical-audit-dir> --legacy
+//   node render-report.mjs <audit-dir> <the same options> --verify
+//
+// --verify renders the same way and compares the result, byte for byte, with the
+// report.md beside report.json. It never writes report.md and prints nothing on
+// stdout: exit 0 when the bytes are equal, 1 when they differ or the gate fails,
+// 2 when an input cannot be read. Line endings and the final newline are bytes.
 //
 // Pure Node, zero dependencies.
 // =============================================================================
 
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -46,13 +52,14 @@ const WEBSITE_FEATURE_NAMES = new Map([
   'Before-and-after gallery', 'Cart reminders', 'A/B tests', 'llms.txt',
 ].map((name, index) => [`OPT-${String(index + 1).padStart(2, '0')}`, name]));
 let R, gate, args = {};
-let snapshot;
+let snapshot, delivered;
 try {
   const argv = process.argv.slice(2);
   let dir;
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--legacy') { if (args.legacy) throw Error('duplicate --legacy'); args.legacy = true; }
+    else if (flag === '--verify') { if (args.verify) throw Error('duplicate --verify'); args.verify = true; }
     else if (['--report', '--ledger', '--repo', '--assurance'].includes(flag)) {
       const key = flag.slice(2);
       if (args[key] || !argv[i + 1] || argv[i + 1].startsWith('-')) throw Error(`invalid ${flag}`);
@@ -70,6 +77,8 @@ try {
   // Gate and render the SAME bytes. A report replaced during validation cannot be delivered.
   const reportBytes = readFileSync(args.report);
   const ledgerBytes = readFileSync(args.ledger);
+  // --verify: the delivered file, read with the inputs it is compared against.
+  if (args.verify) delivered = { path: join(dirname(args.report), 'report.md'), bytes: readFileSync(join(dirname(args.report), 'report.md')) };
   snapshot = mkdtempSync(join(tmpdir(), 'seatrial-render-'));
   writeFileSync(join(snapshot, 'report.json'), reportBytes);
   writeFileSync(join(snapshot, 'raw-findings.jsonl'), ledgerBytes);
@@ -80,10 +89,11 @@ try {
   if (result.error) throw result.error;
   gate = JSON.parse(result.stdout);
   if (result.status !== 0 || !gate.ok) {
+    if (args.verify) console.error('cannot verify: the gate fails on the snapshot of report.json and the ledger');
     console.error((gate.failures || ['validation failed']).join('\n'));
     process.exitCode = 1;
   } else R = JSON.parse(reportBytes.toString('utf8'));
-} catch (e) { console.error(`cannot render report: ${e.message}`); process.exitCode = 2; }
+} catch (e) { console.error(`${args.verify ? 'cannot verify' : 'cannot render report'}: ${e.message}`); process.exitCode = 2; }
 finally { if (snapshot) rmSync(snapshot, { recursive: true, force: true }); }
 if (!R) process.exit(process.exitCode || 1);
 
@@ -382,4 +392,24 @@ gaps.push(...websiteGaps);
 for (const g of gaps) w(`- ${g}`);
 w();
 
-process.stdout.write(out.join('\n') + '\n');
+const text = out.join('\n') + '\n';
+if (!args.verify) process.stdout.write(text);
+else {
+  // Byte for byte. A difference the eye cannot see still fails; the message names the likely cause.
+  const rendered = Buffer.from(text, 'utf8');
+  if (rendered.equals(delivered.bytes)) console.error(`verified: ${delivered.path} is byte for byte the render of ${args.report} (${rendered.length} bytes)`);
+  else {
+    const found = delivered.bytes.toString('utf8');
+    const want = text.split('\n'), got = found.split('\n');
+    let i = 0;
+    while (i < want.length && i < got.length && want[i] === got[i]) i++;
+    const show = (line) => (line === undefined ? '(no such line)' : JSON.stringify(line.length > 160 ? `${line.slice(0, 160)}…` : line));
+    console.error(`report.md differs from the render of report.json: ${delivered.path} first differs at line ${i + 1}`);
+    console.error(`  rendered:  ${show(want[i])}`);
+    console.error(`  report.md: ${show(got[i])}`);
+    if (found.replace(/\r\n/g, '\n') === text) console.error('  the only difference is line endings: report.md has CRLF where the renderer prints LF');
+    else if (`${found}\n` === text) console.error('  the only difference is the final newline, which report.md lacks');
+    console.error('  render again onto report.md; never edit the rendered file');
+    process.exitCode = 1;
+  }
+}

@@ -25,8 +25,11 @@
 // Pure Node, zero dependencies. Runs in any repo with Node 16+.
 //
 // Usage:
-//   node audit-check.mjs <audit-dir>  [--repo <path>] [--json]
+//   node audit-check.mjs <audit-dir>  [--repo <path>] [--transcript-audit <file>] [--json]
 //   node audit-check.mjs --ledger <path.jsonl> --report <path.json>  [--repo <path>] [--json]
+//
+//   --transcript-audit <file>  the output of audit-transcript.mjs for this ledger.
+//     Without it the transcripts are not audited, and the ledger is taken as given.
 //
 //   <audit-dir> must contain:
 //     raw-findings.jsonl   one finding JSON per line (the pre-merge raw set)
@@ -39,6 +42,7 @@
 // =============================================================================
 
 import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, resolve, relative, isAbsolute, win32 } from 'node:path';
 import process from 'node:process';
 import { checkAssurance } from './assurance.mjs';
@@ -142,7 +146,7 @@ function parseArgs(argv) {
   let positional = null;
   for (let i = 0; i < a.length; i++) {
     if (a[i] === '--json') continue;
-    if (['--ledger', '--report', '--repo', '--assurance'].includes(a[i])) {
+    if (['--ledger', '--report', '--repo', '--assurance', '--transcript-audit'].includes(a[i])) {
       const key = a[i].slice(2);
       if (!a[i + 1] || a[i + 1].startsWith('--')) throw new Error(`${a[i]} requires a path`);
       if (out[key]) throw new Error(`duplicate option ${a[i]}`);
@@ -481,6 +485,54 @@ function checkComplianceDuty(report) {
   }
   if (!covered) {
     fail(`compliance-duty: regulated data class(es) [${regulated.join(', ')}] present but no data-protection-duty coverage — run soc2-compliance (data-protection-duty mode), set scope.compliance_duty_in_scope=true with the gap reported, or record at least one category:"compliance" finding. The duty is in scope by data class, not by stated goal.`);
+  }
+}
+
+// ---- INVARIANT 8b: a declared absence of regulated data is searched for ------
+// Under assurance_version 2, a stack profile that declares data_classes and no
+// regulated class claims the code holds none. ADR 0010's hole: an empty list
+// never triggers the duty. The claim cites, in stack_profile.data_class_searches,
+// one search per regulated row of stack-adaptation.md, each with the pattern
+// pinned here, flags "i", no include (the whole inventory) and expect "absent",
+// holding on replay (checkObservations replays it and accounts for it). A match
+// is answered by declaring the class, which brings the duty, or by a reasoned
+// capture exclusion, which the report prints. The list is fixed so that a report
+// cannot narrow it. A field named outside it is not found, and the search cannot
+// tell a schema from prose that names the field.
+const REGULATED_FIELD_SEARCHES = [
+  { data_class: 'special-category:health', pattern: String.raw`symptom|diagnosis|medication|therapy|safeguarding|self.?harm|mental.?health|body.?weight|\bhrv|hrv\b|mood` },
+  { data_class: 'special-category', pattern: String.raw`ethnicity|religion|sexuality|sexual.?orientation|politics|trade.?union|biometric|genetic` },
+  { data_class: 'children', pattern: String.raw`date.?of.?birth|birth.?date|\bdob|dob\b|is[_-]?minor|parental.?consent|school` },
+  { data_class: 'financial', pattern: String.raw`\biban|iban\b|account.?number|sort.?code|card.?number|income` },
+  { data_class: 'government-id', pattern: String.raw`\bssn|ssn\b|national.?id|passport|driver.?licen[cs]e` },
+  { data_class: 'precise-location', pattern: String.raw`latitude|longitude` },
+];
+function checkDataClassSearches(report, observations) {
+  if (report?.assurance_version !== 2) return;
+  const sp = report.stack_profile;
+  if (!sp || typeof sp !== 'object' || !Object.prototype.hasOwnProperty.call(sp, 'data_classes')) {
+    warn('data-classes: this assurance_version 2 report declares no stack_profile.data_classes, so the regulated-field searches were not required; record the data classes (stack-adaptation.md)');
+    return;
+  }
+  const classes = Array.isArray(sp.data_classes) ? sp.data_classes.map((c) => String(c).toLowerCase()) : [];
+  if (classes.some((c) => REGULATED_CLASS_RE.test(c))) return; // the compliance duty applies instead
+  const byId = new Map((observations || []).map((o) => [o.id, o]));
+  const cited = (Array.isArray(sp.data_class_searches) ? sp.data_class_searches : []).map((id) => byId.get(id)).filter(Boolean);
+  const declared = classes.length ? `[${classes.join(', ')}]` : 'none';
+  for (const { data_class, pattern } of REGULATED_FIELD_SEARCHES) {
+    // Only a search's summary carries a pattern, so an execution record cited here is never found.
+    const found = cited.find((o) => o.pattern === pattern);
+    if (!found) {
+      fail(`data-classes: data_classes declares no regulated class (${declared}), and no ${data_class} search is cited in stack_profile.data_class_searches. Record a search with subject "data-classes", pattern ${JSON.stringify(pattern)}, flags "i", no include and expect "absent", and cite it (stack-adaptation.md)`);
+      continue;
+    }
+    const off = [found.flags !== 'i' && `flags ${JSON.stringify(found.flags)}`, found.include.length && `include ${found.include.join(', ')}`,
+      found.expect !== 'absent' && `expect ${found.expect}`].filter(Boolean);
+    if (off.length) {
+      fail(`data-classes: ${found.id}, the ${data_class} search, is not the pinned search (${off.join('; ')}); it must use flags "i", no include, so that it reads the whole inventory, and expect "absent"`);
+      continue;
+    }
+    if (!found.holds) fail(`data-classes: ${found.id}, the ${data_class} search, found ${found.match_count} match(es) for a field of that class, and data_classes declares no regulated class (${declared}). Declare the class, which puts the data-protection duty in scope, or, for a file that holds no code or data, restart capture with it excluded for a stated reason`);
   }
 }
 
@@ -907,17 +959,63 @@ function checkProse(report) {
   }
 }
 
+// ---- INVARIANT 14: the transcript audit's output, when one is supplied ------
+// audit-transcript.mjs reads the session transcripts after the run and reports
+// what no final artefact shows: a finding a worker returned that never reached
+// the ledger, and a write to the ledger that was not an append. The gate reads
+// that output. It never reads a transcript and it runs nothing. The output is
+// bound to the ledger by SHA-256, so one computed before the ledger changed
+// fails. A hand-written output that carries the right hash is not detected:
+// the gate would have to read the transcripts itself to tell.
+function checkTranscriptAudit(path, ledgerPath) {
+  if (!path) return null;
+  let a = null;
+  try { a = JSON.parse(readFileSync(path, 'utf8')); } catch { /* refused below */ }
+  const lists = ['lost', 'non_append_writes', 'unverified'];
+  // Present only when the audit was run with --repo; an output without them judged no read.
+  // The last three are the boundaries: a write into the target in report mode, a report.md
+  // the renderer did not write, a benchmark worker's read outside its packet.
+  const readLists = ['overclaimed', 'skills_not_received', 'target_writes', 'report_not_rendered', 'reads_outside_packet'];
+  if (!a || typeof a !== 'object' || Array.isArray(a) || a.tool !== 'audit-transcript' || a.format_version !== 1
+    || lists.some((k) => !Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object'))
+    || readLists.some((k) => a[k] !== undefined && (!Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object')))) {
+    fail(`transcript audit: ${path} is not an audit-transcript.mjs output of format_version 1`);
+    return { verdict: 'unreadable' };
+  }
+  let actual = null;
+  try { actual = createHash('sha256').update(readFileSync(ledgerPath)).digest('hex'); } catch { /* a missing ledger has already failed */ }
+  if (a.ledger?.sha256 !== actual) fail(`transcript audit: computed for a different ledger (sha256 ${String(a.ledger?.sha256).slice(0, 12)}, this ledger ${String(actual).slice(0, 12)}); it is stale or from another audit, so run audit-transcript.mjs again`);
+  for (const l of a.lost) fail(`transcript audit: finding ${l.id} returned by worker ${l.worker} is not in the ledger — a lost finding. As returned: ${l.text}`);
+  for (const w of a.non_append_writes) fail(`transcript audit: the ledger was written by something that is not an append (${w.form}, by ${w.actor}): ${w.text}`);
+  for (const u of a.unverified) fail(`transcript audit: could not judge — ${u.reason}${u.where ? ` [${u.where}]` : ''}; unverified is not clean`);
+  const overclaimed = a.overclaimed || [], unreceived = a.skills_not_received || [];
+  for (const o of overclaimed) fail(`transcript audit: worker ${o.worker} lists ${o.file} under files_examined and did not read it whole (${o.reason}); a file read in part is not examined`);
+  for (const k of unreceived) fail(`transcript audit: lens ${k.lens} ran in ${k.actor === 'main' ? 'the session' : `worker ${k.actor}`}, which never received its SKILL.md (${k.reason})`);
+  const targetWrites = a.target_writes || [], notRendered = a.report_not_rendered || [], outsidePacket = a.reads_outside_packet || [];
+  for (const w of targetWrites) fail(`transcript audit: a write landed in the target repository while the audit was in report mode (${w.form}, by ${w.actor}): ${w.text}; report mode writes the audit's own artefacts and nothing in the target`);
+  for (const w of notRendered) fail(`transcript audit: report.md was written by something other than render-report.mjs (${w.form}, by ${w.actor}): ${w.text}; render it again, straight onto report.md`);
+  for (const r of outsidePacket) fail(`transcript audit: a benchmark worker read outside its packet (${r.form}, by ${r.actor}): ${r.text}`);
+  transcriptReads = a.coverage ?? null;
+  if (a.verdict !== 'clean' && !(a.lost.length || a.non_append_writes.length || a.unverified.length || overclaimed.length || unreceived.length || targetWrites.length || notRendered.length || outsidePacket.length)) fail(`transcript audit: verdict is "${a.verdict}", not "clean", and no lost finding, ledger write or unverified reason is listed; read the output and run audit-transcript.mjs again`);
+  for (const x of Array.isArray(a.altered) ? a.altered : []) warn(`transcript audit: ${x.id} reached the ledger as ${x.ledger_id} with changed fields (${[].concat(x.differs || []).join(', ')}); the append is meant to be line for line`);
+  return { verdict: a.verdict, lost: a.lost.length, non_append_writes: a.non_append_writes.length, unverified: a.unverified.length,
+    reads_judged: Boolean(a.coverage), overclaimed: overclaimed.length, skills_not_received: unreceived.length,
+    target_judged: Boolean(a.boundaries), target_writes: targetWrites.length, report_not_rendered: notRendered.length, reads_outside_packet: outsidePacket.length };
+}
+
 // ---- run --------------------------------------------------------------------
 let args;
 try { args = parseArgs(process.argv); }
 catch (e) {
   const message = `input: ${e.message}`;
   if (process.argv.includes('--json')) console.log(JSON.stringify({ format_version: 1, ok: false, exit_code: 2, failures: [message], warnings: [] }));
-  else console.error(`${message}\nusage: node audit-check.mjs <audit-dir> | --ledger <f.jsonl> --report <f.json> [--repo <path>] [--json]`);
+  else console.error(`${message}\nusage: node audit-check.mjs <audit-dir> | --ledger <f.jsonl> --report <f.json> [--repo <path>] [--transcript-audit <file>] [--json]`);
   process.exit(2);
 }
 
-let ledger = [], report = null, assurance = null;
+// The reads the transcript audit derived: undefined when no output was read, null when it judged none.
+let transcriptReads;
+let ledger = [], report = null, assurance = null, transcriptAudit = null;
 try {
 ledger = readLedger(args.ledger);
 report = readReport(args.report);
@@ -944,14 +1042,16 @@ checkWebsiteReadiness(report);
 checkRemediationOrder(report);
 checkEvidenceFiles(report, args.repo, ledgerById);
 checkProse(report);
+transcriptAudit = checkTranscriptAudit(args['transcript-audit'], args.ledger);
 if (args.assurance || report?.assurance_version != null) {
   try {
-    assurance = checkAssurance(report, ledger, args.repo, args.assurance);
+    assurance = checkAssurance(report, ledger, args.repo, args.assurance, transcriptReads);
     const observed = checkObservations(report, ledger, args.repo, args.assurance);
     if (observed) {
       assurance = { ...assurance, observations: observed.observations };
       for (const message of observed.warnings) warn(`observations: ${message}`);
     }
+    checkDataClassSearches(report, observed?.observations);
   } catch (e) { fail(`assurance: ${e.message}`); }
 } else {
   // INVARIANT 13: a legacy report holds no observation records, so it cannot
@@ -969,7 +1069,7 @@ if (args.assurance || report?.assurance_version != null) {
 if (args.json) {
   const exitCode = failures.length ? 1 : 0;
   console.log(JSON.stringify({ format_version: 1, ok: exitCode === 0, exit_code: exitCode,
-    failures, warnings, assurance, counts: { raw: ledger.length, reported: report?.findings?.length ?? 0 } }));
+    failures, warnings, assurance, transcript_audit: transcriptAudit, counts: { raw: ledger.length, reported: report?.findings?.length ?? 0 } }));
   process.exit(exitCode);
 }
 const line = '─'.repeat(70);
@@ -978,6 +1078,9 @@ console.log(`production-audit integrity check`);
 console.log(`  ledger:  ${args.ledger}  (${ledger.length} raw findings)`);
 console.log(`  report:  ${args.report}  (${report?.findings?.length ?? 0} reported findings)`);
 if (args.repo) console.log(`  repo:    ${args.repo}  (evidence file verification enabled)`);
+console.log(args['transcript-audit']
+  ? `  transcripts: ${args['transcript-audit']}  (audit-transcript.mjs output, verdict ${transcriptAudit?.verdict ?? 'not read'})`
+  : '  transcripts: not audited (no --transcript-audit given; what the workers returned was not compared with the ledger)');
 console.log(line);
 if (warnings.length) {
   console.log(`\n⚠  ${warnings.length} warning(s):`);

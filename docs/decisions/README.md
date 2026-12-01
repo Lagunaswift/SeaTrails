@@ -28,6 +28,14 @@ The first four are the spine; the rest hang off them.
 | [0016](0016-evidence-assurance-and-detection.md) | Evidence assurance and detection | Captured source delivery, independent finding review and separate detection calibration |
 | [0017](0017-website-readiness-profile.md) | Website readiness profile | Existing lenses assess website topics; explicit optional decisions and evidence gaps stay in the gated report |
 | [0018](0018-observation-records-and-evidence-kinds.md) | Observation records and evidence kinds | Findings name their kind of evidence; searches and probes are recorded against the snapshot and re-derived by the gate |
+| [0020](0020-read-only-lens-and-verifier-workers.md) | Read-only lens and verifier workers | Lens and verifier workers are subagents with `Read`, `Grep` and `Glob` only; they return text and the orchestrator does everything that writes or runs |
+| [0021](0021-post-run-transcript-audit.md) | Post-run transcript audit | What the workers returned is compared with the ledger after the run, from the host's session transcripts; a format the parser does not know is unverified, never clean |
+| [0022](0022-receipts-backed-by-the-host-transcript.md) | Receipts backed by the host's transcript | A file counts as read by a worker when the lines the host recorded are every line of it; a capture receipt must match such a read, under the id the host gave the worker |
+| [0023](0023-undeclared-regulated-data-backed-by-searches.md) | Undeclared regulated data backed by searches | Under assurance version 2, a stack profile with no regulated class cites six replayed searches for the regulated rows' field names, in a pinned form; a match fails the report |
+
+Number 0019 is not used. It was written for a live hook layer and withdrawn before merge; the improvement memory records the attempt under P15.
+
+[IMPROVEMENT-MEMORY.md](IMPROVEMENT-MEMORY.md) indexes these records by the failure each one addressed: what was tried, what it was expected to do, what happened and what it was tested on. It is append-only.
 
 ## Format
 
