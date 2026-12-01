@@ -103,6 +103,7 @@ The replacement is never applied to the audited repository and is not a fix reco
 - `observations` on a dropped entry.
 - `observation` on a website evidence entry. Under version 2, `interactive` and `rendered` evidence must name a completed `web` observation whose subject is that topic or feature id.
 - `coverage.other_observations`: ids recorded for no finding, such as exploratory searches.
+- `stack_profile.data_class_searches`: when `data_classes` holds no regulated class, the six regulated-field searches of `stack-adaptation.md`, each recorded with subject `data-classes`.
 - `observation_review` on the review record of any verified finding that cites an observation: what was run or searched, how it exercises the cited code, what it cannot show.
 
 ## Gate rules
@@ -119,6 +120,7 @@ The replacement is never applied to the audited repository and is not a fix reco
 - the store directories under `observations/` are not exactly the records in the chain;
 - a verified finding has no reproduction of its own, and any real probe that targeted its files conformed, without `verification.observation_conflict_note` (at least 20 characters; rendered as a warning). The rule reads the probe's targets, so recording it under another subject or citing it elsewhere changes nothing. An uncontrolled or simulated deviation does not cancel a conforming run. When the conforming probe tested a different claim in the same file, the note says so;
 - a dropped finding's files hold a reproduction with a discriminating control that no verified reported finding cites. Report the defect at the severity its consequence supports;
+- `stack_profile.data_classes` holds no regulated class and `stack_profile.data_class_searches` does not cite each of the six regulated-field searches of `stack-adaptation.md` in its pinned form (the exact pattern, flags `i`, no `include`, `expect: "absent"`), or one of them matched. A report that leaves `data_classes` out draws a warning;
 - the source changed after capture. Restart capture; observations do not carry across snapshots.
 
 The gate replays searches and re-hashes artefacts. It never executes a probe.

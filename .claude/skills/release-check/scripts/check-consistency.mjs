@@ -541,6 +541,30 @@ for (const doc of installDocs) {
   if (left.length) fail(`${name} has an install step that copies skills/ and leaves ${left.length} file(s) of benchmark material installed (${left.slice(0, 3).join(', ')}${left.length > 3 ? ', …' : ''}): remove scripts/benchmark/, benchmark.mjs and test-benchmark.mjs from .claude/skills/production-audit/ after the copy`);
 }
 
+// ---- 19. the regulated-field searches: the reference states the gate's list -----
+// Under assurance_version 2 a stack profile with no regulated class cites one search
+// per regulated row of stack-adaptation.md, each with the exact pattern the gate pins
+// in REGULATED_FIELD_SEARCHES (audit-check.mjs). The operator copies the patterns
+// from the reference's JSON block. A pattern changed on one side only would make
+// every honest search fail the gate, or let the reference document a list the gate
+// does not hold. Classes and patterns are compared in order.
+const fieldSrc = harnessSrc.match(/const REGULATED_FIELD_SEARCHES = \[([\s\S]*?)\n\];/);
+if (!fieldSrc) anchorFail('const REGULATED_FIELD_SEARCHES = [...] in audit-check.mjs');
+const harnessFields = [...fieldSrc[1].matchAll(/\{ data_class: '([^']+)', pattern: String\.raw`([^`]+)` \}/g)].map((m) => ({ data_class: m[1], pattern: m[2] }));
+if (!harnessFields.length) anchorFail("the `{ data_class: '…', pattern: String.raw`…` }` rows of REGULATED_FIELD_SEARCHES in audit-check.mjs");
+const stackDoc = read(join(PA, 'references', 'stack-adaptation.md'));
+const fieldBlock = stackDoc.match(/<!-- regulated-field-searches -->\n```json\n([\s\S]*?)\n```/);
+if (!fieldBlock) anchorFail('the ```json block after <!-- regulated-field-searches --> in references/stack-adaptation.md');
+let docFields = null;
+try { docFields = JSON.parse(fieldBlock[1]); } catch (e) { fail(`stack-adaptation.md: the regulated-field searches block is not JSON (${e.message})`); }
+if (docFields) {
+  const shown = (list) => list.map((f) => `${f?.data_class}: ${f?.pattern}`).join(' / ');
+  if (!Array.isArray(docFields) || docFields.length !== harnessFields.length
+    || docFields.some((f, i) => f?.data_class !== harnessFields[i].data_class || f?.pattern !== harnessFields[i].pattern)) {
+    fail(`stack-adaptation.md lists the regulated-field searches as ${shown(Array.isArray(docFields) ? docFields : [])}, and REGULATED_FIELD_SEARCHES in audit-check.mjs holds ${shown(harnessFields)}: an operator who copies the reference would record searches the gate does not accept`);
+  }
+}
+
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);
 console.log(line);

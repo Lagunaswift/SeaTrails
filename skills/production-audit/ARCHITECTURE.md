@@ -78,7 +78,7 @@ Atomic lenses scan the code; the two **synthesis** lenses run last and consume t
 
 **Conditional deepener:** when Stage 0 detects **Stripe**, code-audit's Security/Correctness passes also apply **`stripe-best-practices`** (webhook signatures, idempotency, key handling, subscription-state). Findings carry `SEC`/`COR` prefixes, tagged `also_seen_by_lenses:["stripe-best-practices"]`.
 
-**Compliance has two triggers (Lens 14):** SOC 2 *certification readiness* is keyed off a stated goal and is deferrable; the *data-protection duty* (an impact assessment + heightened lawful basis + disposal duties, under whichever framework governs the data — GDPR, HIPAA, PCI-DSS, COPPA, CCPA/CPRA…) is keyed off `stack_profile.data_classes` and is **mandatory** when a regulated class is present — in scope by data class, not by stated goal, and harness-enforced (framework-agnostic). Regulated data classes also elevate **data-privacy** (Lens 5) to priority 1.
+**Compliance has two triggers (Lens 14):** SOC 2 *certification readiness* is keyed off a stated goal and is deferrable; the *data-protection duty* (an impact assessment + heightened lawful basis + disposal duties, under whichever framework governs the data — GDPR, HIPAA, PCI-DSS, COPPA, CCPA/CPRA…) is keyed off `stack_profile.data_classes` and is **mandatory** when a regulated class is present — in scope by data class, not by stated goal, and harness-enforced (framework-agnostic). Under `assurance_version: 2` a `data_classes` with no regulated class is itself checked: the report cites six replayed searches for the regulated rows' field names, and a match fails it (`stack-adaptation.md`). Regulated data classes also elevate **data-privacy** (Lens 5) to priority 1.
 
 ---
 
