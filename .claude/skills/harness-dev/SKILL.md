@@ -1,11 +1,11 @@
 ---
 name: harness-dev
-description: "Use this skill before touching skills/production-audit/scripts/ — audit-check.mjs (the integrity gate), run-tests.mjs (the adversarial regression suite), or render-report.mjs (the renderer). Trigger on 'change the harness', 'add a check to audit-check', 'harness failure', 'add a slop pattern', 'the gate is wrong'. It encodes the attack-first discipline: every behaviour change starts as a bypass case in the test suite, and weakening the harness flips a test."
+description: "Use this skill before touching skills/production-audit/scripts/ — audit-check.mjs (the integrity gate), run-tests.mjs (the adversarial regression suite), or render-report.mjs (the renderer). Trigger on 'change the harness', 'add a check to audit-check', 'harness failure', 'add a slop pattern', 'the gate is wrong'. It encodes the attack-first discipline: every behaviour change starts as a bypass case in the test suite, and weakening the harness must flip a test."
 ---
 
 # Changing the integrity harness
 
-The harness is the audit's trust anchor: `README.md` publicly claims "Weakening the harness flips a test." Every change here either honours that claim or breaks it. The failure mode this skill exists to prevent: an agent hits a hard failure while working on something else and "fixes" it by loosening the check that fired. That is not a fix; it is the exact bypass the harness was built to stop.
+The harness is the audit's trust anchor: `README.md` publicly claims that weakening the harness is meant to flip a test, and `mutate-gate.mjs` measures where it does (see "The mutation check" below). Every change here either honours that claim or breaks it. The failure mode this skill exists to prevent: an agent hits a hard failure while working on something else and "fixes" it by loosening the check that fired. That is not a fix; it is the exact bypass the harness was built to stop.
 
 ## The iron rules
 
@@ -36,6 +36,25 @@ A failing case may add `failureIncludes` (a string or an array of strings): the 
 
 Name cases the house way: `<attack>: <what the bad audit did> FAILS` / `<legitimate thing> PASSES`. The name is documentation — a reader should understand the bypass from the name alone.
 
+## The mutation check
+
+`mutate-gate.mjs` tests the claim this skill rests on. In a temporary copy of `scripts/` it removes one refusal at a time from `audit-check.mjs` and `observation.mjs`, then runs `run-tests.mjs`, `test-observation.mjs` and `test-assurance.mjs` against the copy. A mutant is one of two things: a check function that returns on its first line, or one failure site that stops failing (a call to `fail()` or a wrapper around it, a `throw Error(...)`, a `return true` in `claimsObservations`). The site unit exists because a function holding several rules is killed as soon as one of them has a case. `assurance.mjs`, `warn()` sites, conditions and table entries are not mutated.
+
+A removal that no suite notices is a survivor. `mutation-survivors.json` records each known one with a kind and a reason. The run exits 1 on a survivor that is not recorded, on a recorded one that a case now kills, on an entry that names no mutant (the line's text changed) and on a kind the suites contradict. It exits 2, never 0, when it cannot judge: a suite fails on the unchanged copy, a mutant does not parse, a suite never returns.
+
+How to read a survivor:
+
+- `no suite trips it`: no case sends the input the rule rejects. Write the failing case and its nearest pass. Where the record's reason says another refusal rejects the same input, the case needs `failureIncludes`, or it will trip the rule without depending on it.
+- `tripped by <suite>, and no result depends on it`: a case reaches the rule and still fails without it. Either the case carries a second defect (several chain cases have no `remediation_order`, and that check rejects them), or another refusal rejects every input this one does. Pin the case to its message with `failureIncludes`, or add a case that breaks this rule alone.
+
+How to record one, when its case is not being written in the same change: add `{ "file", "in", "site", "kind", "reason" }` to `mutation-survivors.json`, copying `in` and `site` from `node skills/production-audit/scripts/mutate-gate.mjs --list`. The kind is `unlocked` (no suite trips it), `shadowed` (a suite trips it; name the case and what else rejects it) or `unreachable` (no suite trips it, and the reason argues that no input can). The reason says what no case does, in a sentence a reviewer can check against the suite. A recorded survivor is a debt with a name on it: 118 are recorded at 2026-12-01, none of them `unreachable`, and `docs/HANDOVER.md` lists them as follow-up tasks.
+
+When a case locks a recorded survivor, the sweep prints `STALE RECORD`. Delete the entry and move the README's two figures, one more removal that flips a test and one fewer that flips nothing; the consistency checker compares them with the record.
+
+A new refusal should be killed on the day it lands. It also raises the README's mutant counts, which the consistency checker compares with `--list`. Check the refusal alone with `--filter "<text from its failure message>"`, which runs the control, the mutants that match and nothing else. A filter does not shorten the two control runs or the run that records which sites trip, so a filtered run is not quick: 73 s for one site and 95 s for the 15 mutants in `checkReconciliation`, at three jobs. The whole sweep took 209 s in one run and 300 s in another, at four jobs on four cores with Node 22, for the same 242 mutants and 153 suite runs. No hosted runner has been timed. CI runs the sweep as its own job on every push and pull request.
+
+What a clean sweep does not show: a killed mutant means some case depends on the refusal, not that its boundary is tested. A loosened condition, a changed constant and a removed table entry (a slop pattern, a lens) are weakenings this tool does not make.
+
 ## Slop-pattern changes
 
 `SLOP_HARD` (hard-fail, unambiguous tells) and `SLOP_WARN` (borderline, warn only) in `audit-check.mjs`. To add a pattern: decide the tier honestly (a word with legitimate technical uses goes in WARN — "robust" is sometimes just the word), add the regex with its `why` string, and add a regression case for HARD additions. Keep the README's counts in sync if it states them.
@@ -48,6 +67,8 @@ The renderer computes everything from `report.json` — keep it that way: no new
 
 ```bash
 node skills/production-audit/scripts/run-tests.mjs      # every case, expected exit codes, 0 failed
+node skills/production-audit/scripts/mutate-gate.mjs    # every refusal removed in turn; 0 new, 0 stale
+node skills/production-audit/scripts/test-mutate.mjs    # only if you changed mutate-gate.mjs
 node .claude/skills/release-check/scripts/check-consistency.mjs
 ```
 

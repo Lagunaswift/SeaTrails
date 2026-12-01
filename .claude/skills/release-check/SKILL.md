@@ -22,6 +22,7 @@ Both must exit 0. The consistency checker cross-references:
 - every skill's frontmatter (name + description present; name matches directory, with the two documented mismatches warning rather than failing);
 - dead `references/*.md` links inside production-audit;
 - every suite in `skills/production-audit/scripts/` (`run-tests.mjs` and each `test-*.mjs`) ↔ a `run: node` step in `.github/workflows/tests.yml`;
+- the mutation check: `mutate-gate.mjs` has its own CI step, every entry in `mutation-survivors.json` still names a mutant, and the README's figures equal the mutant count, its split into whole functions and failure sites, the record's length and the difference (the sweep itself runs in CI, not here);
 - dangling skill names in "Skills this leans on" / "Relationship to other skills" sections.
 
 No standing warnings are expected — a clean run is `0 failure(s), 0 warning(s)`. Any warning or failure needs fixing or an allowlist entry *with a comment saying why*. If the checker exits 2, a parse anchor disappeared: a doc changed shape, and either the doc or the checker needs a deliberate update — do not paper over it.

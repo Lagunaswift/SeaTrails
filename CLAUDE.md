@@ -31,6 +31,8 @@ node skills/production-audit/scripts/run-tests.mjs            # harness regressi
 node skills/production-audit/scripts/test-assurance.mjs       # evidence capture and delivery
 node skills/production-audit/scripts/test-observation.mjs     # observation records, gate rules, findings export
 node skills/production-audit/scripts/test-benchmark.mjs       # corpus/scorer checks, not detector accuracy
+node skills/production-audit/scripts/test-mutate.mjs          # the mutation check, checked on scratch gates
+node skills/production-audit/scripts/mutate-gate.mjs          # removes each gate refusal in turn; fails on an unrecorded survivor (3.5 to 5 minutes here)
 node .claude/skills/release-check/scripts/check-consistency.mjs   # cross-file drift check (counts, enums, registry)
 node skills/production-audit/scripts/audit-check.mjs <audit-dir> [--repo <path>]   # gate an audit's artifacts
 node skills/production-audit/scripts/render-report.mjs <audit-dir>                 # render report.md from report.json
@@ -63,7 +65,7 @@ Adding or renaming a lens touches **all** of these, and missing one makes valid 
 8. `README.md` — the lens table and the "N skills total" line.
 9. `skills/production-audit/scripts/run-tests.mjs` — cases locking the new lens's ownership rules.
 
-Changing the **harness** (`audit-check.mjs`) has its own discipline — attack-first, test-locked, never weakened (`.claude/skills/harness-dev/`). The one-line version: write the bypass as a failing test case before touching the harness, and treat any PR that deletes or loosens an existing case as an attempted bypass.
+Changing the **harness** (`audit-check.mjs`) has its own discipline — attack-first, test-locked, never weakened (`.claude/skills/harness-dev/`). The one-line version: write the bypass as a failing test case before touching the harness, and treat any PR that deletes or loosens an existing case as an attempted bypass. `mutate-gate.mjs` checks the result: a new refusal that no case depends on is a new survivor and fails CI.
 
 ## House style
 
@@ -78,10 +80,11 @@ Changing the **harness** (`audit-check.mjs`) has its own discipline — attack-f
 - Every skill's directory name equals its frontmatter `name` (the two historical mismatches were resolved 2026-07-02); the consistency checker fails any new mismatch. `ux-ui-patterns`'s supporting .md files sit flat in the skill root, not in `references/`.
 - `scripts/fixtures/{pass,fail}/` are complete worked examples (ledger + report.json) run through the real harness by the last two suite cases — see `fixtures/README.md`. Changing a fixture or the harness can flip them; that is the point.
 - The orchestrator's SKILL.md description block is the *triggering surface* for the whole suite — edit its phrasing carefully.
+- `scripts/mutation-survivors.json` lists the 118 gate refusals no case locks (2026-12-01), keyed by the line's text. Editing a recorded failure message, adding or removing a refusal, or locking a survivor fails the sweep or the checker until the record and the README's counts follow. Never add an entry without its reason (`harness-dev`, "The mutation check").
 
 ## Before you finish any change
 
-1. `node skills/production-audit/scripts/run-tests.mjs` → `0 failed`.
+1. `node skills/production-audit/scripts/run-tests.mjs` → `0 failed`. If you touched `audit-check.mjs`, `observation.mjs` or their suites, also `node skills/production-audit/scripts/mutate-gate.mjs` → `0 new`, `0 stale`.
 2. `node .claude/skills/release-check/scripts/check-consistency.mjs` → clean (it catches count drift, enum drift, dead references — the exact failure class this repo accumulates).
 3. If you changed the suite's shape: update `docs/HANDOVER.md`'s state section; add an ADR to `docs/decisions/` if you changed a load-bearing decision (mark the old one superseded — never edit history).
 4. Reread your prose against the slop lists. This repo's credibility is its writing.
