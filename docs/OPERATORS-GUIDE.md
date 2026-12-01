@@ -4,13 +4,19 @@ How to run the full audit suite against a target repo with a capable agent (Clau
 
 ## 1. Install into the target repo
 
-The suite is drop-in: copy the skills tree into the target repo's `.claude/skills/` and the two worker definitions into its `.claude/agents/`.
+The suite is drop-in: copy the skills tree into the target repo's `.claude/skills/` and the two worker definitions into its `.claude/agents/`, then remove the detection benchmark from the copy.
 
 ```bash
 # from the seatrial repo root
+mkdir -p /path/to/target-repo/.claude
 cp -R skills/. /path/to/target-repo/.claude/skills/
 cp -R agents/. /path/to/target-repo/.claude/agents/
+rm -rf /path/to/target-repo/.claude/skills/production-audit/scripts/benchmark \
+  /path/to/target-repo/.claude/skills/production-audit/scripts/benchmark.mjs \
+  /path/to/target-repo/.claude/skills/production-audit/scripts/test-benchmark.mjs
 ```
+
+What lands: every skill directory and the two definitions, less the benchmark. `scripts/benchmark/` holds both corpora with their labels, the claims and the checks that decide them, the adjudications and the keys of past runs, and `benchmark.mjs` and `test-benchmark.mjs` read them. Installed, they sit where any worker allowed the skills can open them. The benchmark runs from a seatrial checkout (`references/evidence-assurance.md`), so a target needs none of it. Without the `mkdir`, `cp` stops on a target that has no `.claude/` directory yet. The consistency checker fails an install step in these docs that leaves a file of that material behind.
 
 Every internal path in the suite (`node .claude/skills/production-audit/scripts/...`, registry skill paths) assumes exactly this location. Nothing needs installing beyond the two copies: the gate/render scripts are zero-dependency Node 16+, and `ui-ux-pro-max` (only needed in the fix phase) wants a stock Python 3.
 
@@ -162,7 +168,7 @@ Before starting an audit, follow `skills/production-audit/references/evidence-as
 
 Record an observation when a quotation cannot settle a claim: a search for the guard an absence finding says is missing, or a probe for behaviour at run time. The controller runs `observe.mjs <repo> <evidence-dir> <spec.json>`. A worker drafts the specification and the probe files and returns them as text; the controller saves them as returned and runs the tool. Workers never write the evidence directory, and as `seatrial-lens` or `seatrial-verifier` they cannot. Keep specifications outside the audited repository. A file written inside it changes the inventory and the tool refuses to record.
 
-Decide before the audit whether the target may be executed in this environment. Probes run target code in a temporary copy with a scrubbed environment and no network block. If the answer is yes, start the session with `SEATRIAL_ALLOW_PROBES` set to the repository's absolute path (`SEATRIAL_ALLOW_PROBES=/path/to/target claude`). Without it `observe.mjs` refuses every probe before anything runs, prints `probe refused:` and exits 2; searches still record. If the answer is no, leave it unset, record `unavailable` with the reason and keep the finding on `source-quote`. The variable binds only an agent that leaves it alone: an agent with a shell can put it in its own command. After the run the transcript audit lists every probe `observe.mjs` executed with the allow it printed, marks a command that set the variable itself as "not established", lists every command that ran target code without the tool, and counts the probes the tool refused. Read that list against what you decided. For the observe arm of a benchmark, the allow names the packet directory.
+Decide before the audit whether the target may be executed in this environment. Probes run target code in a temporary copy with a scrubbed environment and no network block. If the answer is yes, start the session with `SEATRIAL_ALLOW_PROBES` set to the repository's absolute path (`SEATRIAL_ALLOW_PROBES=/path/to/target claude`). Without it `observe.mjs` refuses every probe before anything runs, prints `probe refused:` and exits 2; searches still record. If the answer is no, leave it unset, record `unavailable` with the reason and keep the finding on `source-quote`. The variable binds only an agent that leaves it alone: an agent with a shell can put it in its own command. After the run the transcript audit lists every probe `observe.mjs` executed with the allow it printed, marks a command that set the variable itself as "not established", lists every command that ran target code without the tool, and counts the probes the tool refused. Read that list against what you decided. For the observe arm of a benchmark, the allow names the packet directory: `benchmark.mjs prepare-v2` prints the command that starts the worker there, with the allow, as `start`.
 
 Cite every observation, including the ones that conformed or errored. The gate fails a report that leaves one out. `skills/production-audit/references/observation-contract.md` has the formats, the gate rules and the web journey convention; `fixtures/observation/web-journey/` is a working browser example.
 
