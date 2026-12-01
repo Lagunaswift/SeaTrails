@@ -31,13 +31,30 @@
 //   4. every lens ran in an actor that received that lens's SKILL.md: it read
 //      the file whole, or its spawn prompt holds the text.
 //
+//   5. no write landed in the repository outside the audit directory while the
+//      session was in report mode. A write by a worker is listed wherever it landed.
+//
+// Given the audit directory, with or without the repository:
+//
+//   6. report.md was written by the renderer's own command and by nothing else.
+//
+// Given a benchmark packet (--packet), with or without a ledger:
+//
+//   7. every Read, Grep, Glob and shell command of a benchmark worker stayed in
+//      the packet and the directories allowed beside it.
+//
+// It also lists every execution of target code it can see, through observe.mjs
+// or directly, with how its approval was established. That list is a report and
+// moves no verdict. It ends with one row per class of the watch list.
+//
 // It reads. It runs nothing and changes nothing; --out is the one file it
 // writes. Pure Node, zero dependencies.
 //
 // Usage:
 //   node audit-transcript.mjs --transcripts <session.jsonl | directory> [--transcripts ...]
 //        (--audit-dir <dir> | --ledger <raw-findings.jsonl> [--report <report.json>])
-//        [--repo <dir> [--skills <dir>] [--recorded-root <path>]] [--out <file>] [--json]
+//        [--repo <dir> [--skills <dir>] [--recorded-root <path>] [--recorded-audit-dir <path>] [--fix-mode]]
+//        [--packet <dir> [--packet-also <dir>] ...] [--out <file>] [--json]
 //
 //   --transcripts    a session file, or a directory whose *.jsonl files are
 //                    sessions. A session's workers are read from the directory
@@ -48,13 +65,27 @@
 //   --recorded-root  the repository's path as the transcripts recorded it, when
 //                    they were written on another machine or path (default: the
 //                    session's working directory, and --repo itself).
+//   --recorded-audit-dir  the audit directory's path as the transcripts recorded
+//                    it, when it does not sit under the recorded repository as it
+//                    sits under --repo.
+//   --fix-mode       the operator's statement that the user chose fix mode after
+//                    the report was delivered. It excuses writes into the target
+//                    made after a run of the renderer, and nothing before one.
+//   --packet         a benchmark packet's directory, as the transcripts recorded
+//                    it. Judged: every worker, and a session whose working
+//                    directory is inside the packet. Needs no ledger.
+//   --packet-also    a directory a benchmark worker may read beside the packet
+//                    (the tools directory of the observe arm, the skills). May
+//                    be given more than once.
 //
 // Exit codes:
 //   0  clean: every returned finding is in the ledger and every ledger write was an append
 //      (and, with --repo, every listed file was read whole and every skill received)
 //   1  a violation: a lost finding, a returned finding with no disposition, a
 //      write to the ledger that was not an append, a file listed as examined
-//      and not read whole, or a lens whose skill never reached its worker
+//      and not read whole, a lens whose skill never reached its worker, a write
+//      into the target in report mode, a report.md the renderer did not write,
+//      or a benchmark worker's read outside its packet
 //   2  unverified: the script could not judge (a format or version it does not
 //      know, a reply it cannot parse, a command it cannot classify, bad input).
 //      Unverified is never clean.
@@ -94,12 +125,13 @@ const canonical = (v) => {
 // read as the known format. Later parts of the audit build on `calls`.
 export function parseTranscript(path) {
   const bytes = readFileSync(path);
-  const out = { path, sha256: sha256(bytes), records: 0, versions: [], entrypoints: [], calls: [], final_texts: [], handbacks: [], first_prompt: null, agent_id: null, agent_ids: [], cwd: null, problems: [] };
+  const out = { path, sha256: sha256(bytes), records: 0, versions: [], entrypoints: [], models: [], first_timestamp: null, last_timestamp: null, calls: [], final_texts: [], handbacks: [], first_prompt: null, agent_id: null, agent_ids: [], cwd: null, problems: [] };
   const counts = new Map();
   const problem = (reason) => counts.set(reason, (counts.get(reason) || 0) + 1);
   const versions = new Set();
   const entrypoints = new Set();
   const agentIds = new Set();
+  const models = new Set();
   const byId = new Map();
   let versioned = 0;
   for (const text of bytes.toString('utf8').split('\n')) {
@@ -118,10 +150,16 @@ export function parseTranscript(path) {
     if (typeof r.agentId === 'string' && !out.agent_id) out.agent_id = r.agentId;
     if (typeof r.agentId === 'string') agentIds.add(r.agentId);
     if (typeof r.cwd === 'string' && out.cwd === null) out.cwd = r.cwd;
+    if (typeof r.timestamp === 'string') {
+      if (out.first_timestamp === null || r.timestamp < out.first_timestamp) out.first_timestamp = r.timestamp;
+      if (out.last_timestamp === null || r.timestamp > out.last_timestamp) out.last_timestamp = r.timestamp;
+    }
 
     if (r.type === 'assistant') {
       const content = r.message && r.message.content;
       if (!Array.isArray(content)) { problem('an assistant record has no content array'); continue; }
+      // The host writes "<synthetic>" on a message it made itself; that is no model.
+      if (typeof r.message.model === 'string' && r.message.model && r.message.model !== '<synthetic>') models.add(r.message.model);
       for (const b of content) {
         if (!isObject(b) || !ASSISTANT_BLOCKS.has(b.type)) { problem(`assistant content block "${b && b.type}" is not one the parser knows`); continue; }
         if (b.type === 'tool_use') {
@@ -145,7 +183,7 @@ export function parseTranscript(path) {
           if (!call) { problem('a tool_result names a call the transcript does not hold'); continue; }
           const text = typeof b.content === 'string' ? b.content
             : Array.isArray(b.content) ? b.content.map((c) => (isObject(c) && typeof c.text === 'string' ? c.text : '')).join('\n') : '';
-          call.result = { text, is_error: b.is_error === true, structured: r.toolUseResult, uuid: r.uuid ?? null };
+          call.result = { text, is_error: b.is_error === true, structured: r.toolUseResult, permission: isObject(r.permissionDecision) ? r.permissionDecision : null, uuid: r.uuid ?? null };
         }
       }
       const origin = r.origin;
@@ -158,6 +196,7 @@ export function parseTranscript(path) {
   if (!versioned) problem('no version: no record of the transcript says which Claude Code wrote it');
   out.versions = [...versions].sort();
   out.entrypoints = [...entrypoints].sort();
+  out.models = [...models].sort();
   out.agent_ids = [...agentIds].sort();
   out.problems = [...counts].map(([reason, n]) => ({ reason: n > 1 ? `${reason} (${n} times)` : reason, where: path }));
   return out;
@@ -369,9 +408,16 @@ function tokenise(text, nested) {
   const segments = [];
   let seg = [];
   let word = null;
+  let piped = false;
   const start = () => { if (!word) word = { t: 'word', v: '' }; return word; };
   const endWord = () => { if (word) { seg.push(word); word = null; } };
-  const endSegment = () => { endWord(); if (seg.length) segments.push(seg); seg = []; };
+  // A segment that reads the one before it through a pipe keeps a reference to it.
+  const endSegment = (pipe = false) => {
+    endWord();
+    if (seg.length) { if (piped && segments.length) seg.pipedFrom = segments[segments.length - 1]; segments.push(seg); }
+    seg = [];
+    piped = pipe;
+  };
   const lift = (i, close) => { nested.push(text.slice(i, close)); start().v += '$(…)'; };
   const n = text.length;
   let i = 0;
@@ -395,12 +441,12 @@ function tokenise(text, nested) {
     if (c === '`') { const k = text.indexOf('`', i + 1); const end = k < 0 ? n : k; lift(i + 1, end); i = end + 1; continue; }
     if (c === '#' && !word) { const j = text.indexOf('\n', i); i = j < 0 ? n : j; continue; }
     if (c === ' ' || c === '\t') { endWord(); i++; continue; }
-    if (c === '\n' || c === ';' || c === '(' || c === ')') { endSegment(); i++; continue; }
+    if (c === '\n' || c === ';' || c === '(' || c === ')') { if (c === '(' || c === ')') segments.grouped = true; endSegment(); i++; continue; }
     if (c === '&') {
       if (text[i + 1] === '>') { endWord(); const op = text[i + 2] === '>' ? '&>>' : '&>'; seg.push({ t: 'redirect', op }); i += op.length; continue; }
       endSegment(); i += text[i + 1] === '&' ? 2 : 1; continue;
     }
-    if (c === '|') { endSegment(); i += (text[i + 1] === '|' || text[i + 1] === '&') ? 2 : 1; continue; }
+    if (c === '|') { endSegment(text[i + 1] !== '|'); i += (text[i + 1] === '|' || text[i + 1] === '&') ? 2 : 1; continue; }
     if (c === '>' || c === '<') {
       if (word && /^\d+$/.test(word.v)) word = null; else endWord(); // a number directly before is a file descriptor
       let op = c;
@@ -415,7 +461,9 @@ function tokenise(text, nested) {
   return segments;
 }
 
-function classifySegment(seg, m, expand) {
+// The words, redirects and here-documents of one simple command, with the words that are
+// not the command itself (`then`, `sudo`, a leading assignment) dropped.
+function partsOf(seg, expand) {
   const words = [];
   const redirects = [];
   const docs = [];
@@ -427,10 +475,19 @@ function classifySegment(seg, m, expand) {
   }
   const text = seg.map((tok) => (tok.t === 'redirect' ? tok.op : /^\u0001\d+\u0001$/.test(tok.v) ? '<<…' : tok.v)).join(' ');
   while (words.length && (KEYWORDS.has(words[0]) || (ASSIGNMENT.test(words[0]) && words.length > 1))) words.shift();
+  return { words, redirects, docs, text };
+}
+
+// `m` says which words name the file, or the place, the caller asks about. The ledger's
+// matcher goes by name. A matcher for a place (the target, a packet) carries a `profile`:
+// more commands it knows, because it meets every command and not only those naming one file.
+function classifySegment(seg, m, expand) {
+  const { words, redirects, docs, text } = partsOf(seg, expand);
+  const profile = m.profile || {};
   const found = [];
   const add = (kind, form) => found.push({ kind, form });
   for (const r of redirects) {
-    if (m.file(r.target)) {
+    if (m.file(r.target, 'redirect', r.op)) {
       if (r.op === '>>' || r.op === '&>>') add('append', 'an appending redirect (>>)');
       else if (r.op === '>' || r.op === '>|' || r.op === '&>') add('rewrite', `a truncating redirect (${r.op})`);
       else if (r.op === '<') add('read', 'an input redirect');
@@ -453,27 +510,37 @@ function classifySegment(seg, m, expand) {
       else if (cmd === 'cp') m.file(args[args.length - 1]) ? add('rewrite', 'cp onto the ledger') : add('read', 'cp from the ledger');
       else if (cmd === 'dd') args.some((a) => a.startsWith('of=') && m.file(a)) ? add('rewrite', 'dd of=') : add('read', 'dd if=');
       else if (REMOVERS.has(cmd)) add('rewrite', cmd);
+      else if (profile.creators && profile.creators.has(cmd)) add('rewrite', cmd);
+      else if (cmd === 'find' && profile.readers && profile.readers.has('find')) flag(/^-(delete|exec|execdir|ok|okdir|fls|fprint.*)$/) ? add('unknown', 'find with an action') : add('read', 'find');
       else if (cmd === 'git') {
-        const sub = args.find((a) => !a.startsWith('-'));
-        if (GIT_READS.has(sub)) add('read', `git ${sub}`);
-        else if (GIT_WRITES.has(sub)) add('rewrite', `git ${sub}`);
+        const sub = profile.git ? gitSubcommand(args) : args.find((a) => !a.startsWith('-'));
+        if (GIT_READS.has(sub) || (profile.git && profile.git.reads.has(sub))) add('read', `git ${sub}`);
+        else if (GIT_WRITES.has(sub) || (profile.git && profile.git.writes.has(sub))) add('rewrite', `git ${sub}`);
         else add('unknown', `git ${sub}`);
       } else if (cmd === 'node') {
         const script = args.find((a) => !a.startsWith('-'));
-        SUITE_READERS.has(basename(script || '')) && !flag(/^(-e|--eval|-p|--print)$/) ? add('read', `node ${basename(script)}`) : add('unknown', 'node');
-      } else if (READERS.has(cmd)) add('read', cmd);
+        (profile.suite || SUITE_READERS).has(basename(script || '')) && !flag(/^(-e|--eval|-p|--print)$/) ? add('read', `node ${basename(script)}`) : add('unknown', 'node');
+      } else if (READERS.has(cmd) || (profile.readers && profile.readers.has(cmd))) add('read', cmd);
       else add('unknown', cmd);
     }
     if (mentions.length) (READERS.has(cmd) && !['awk', 'jq'].includes(cmd)) ? add('read', cmd) : add('unknown', `${cmd}, with the ledger's name inside a longer argument`);
     if ((cmd === 'rm' || cmd === 'mv') && args.some((a) => m.dir(a))) add('rewrite', `${cmd} of the ledger's directory`);
   }
   found.sort((a, b) => RANK[b.kind] - RANK[a.kind]);
-  return { event: found[0] ? { ...found[0], text } : null, docs };
+  return { event: found[0] ? { ...found[0], text } : null, docs, words, found };
+}
+// The subcommand of a git call: the first word that is neither an option nor the value of -C or -c.
+function gitSubcommand(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-C' || args[i] === '-c') { i++; continue; }
+    if (!args[i].startsWith('-')) return args[i];
+  }
+  return undefined;
 }
 
-// Every simple command of `command` that touches the ledger, classified.
-export function classifyCommand(command, m) {
-  const events = [];
+// A command split into its simple commands, here-documents lifted out and the variables it
+// assigns followed. Segments of a command substitution are marked `nested`.
+function splitCommand(command) {
   // Lift here-documents out: a body is data, not commands.
   const docs = [];
   const kept = [];
@@ -495,10 +562,16 @@ export function classifyCommand(command, m) {
   }
   const queue = [kept.join('\n')];
   const all = [];
+  let grouped = false;
+  let top = true;
   while (queue.length) {
     const nested = [];
-    all.push(...tokenise(queue.shift(), nested));
+    const segments = tokenise(queue.shift(), nested);
+    if (segments.grouped) grouped = true;
+    if (!top) for (const seg of segments) seg.nested = true;
+    all.push(...segments);
     queue.push(...nested);
+    top = false;
   }
   // Variables assigned in this command stand for their values where they are used.
   const vars = new Map();
@@ -507,9 +580,30 @@ export function classifyCommand(command, m) {
     const words = seg.filter((t) => t.t === 'word').map((t) => t.v).filter((v) => !['export', 'local', 'readonly', 'declare'].includes(v));
     if (words.length && seg.every((t) => t.t === 'word') && words.every((v) => ASSIGNMENT.test(v))) for (const v of words) vars.set(v.slice(0, v.indexOf('=')), expand(v.slice(v.indexOf('=') + 1)));
   }
+  return { all, docs, expand, grouped };
+}
+
+// Every simple command of `command`, as its words: what ran, with what arguments, fed by which
+// command through a pipe. For callers that ask what a command was and not which file it touched.
+export function commandsOf(command) {
+  const { all, expand } = splitCommand(command);
+  const parts = new Map(all.map((seg) => [seg, partsOf(seg, expand)]));
+  return all.map((seg) => ({ argv: parts.get(seg).words, redirects: parts.get(seg).redirects, text: parts.get(seg).text, piped_from: seg.pipedFrom ? parts.get(seg.pipedFrom).words : null, nested: seg.nested === true }));
+}
+
+// Every simple command of `command` that touches the ledger, classified. A matcher with an
+// `enter` function is told each simple command before it is classified; one with `detail`
+// gets the words of the command, the command piped into it and every form found.
+export function classifyCommand(command, m) {
+  const events = [];
+  const { all, docs, expand, grouped } = splitCommand(command);
   const owners = new Map();
+  const argv = new Map();
   for (const seg of all) {
-    const { event, docs: owned } = classifySegment(seg, m, expand);
+    if (m.enter) m.enter(partsOf(seg, expand).words, { nested: seg.nested === true, grouped });
+    const { event, docs: owned, words, found } = classifySegment(seg, m, expand);
+    argv.set(seg, words);
+    if (event && m.detail) Object.assign(event, { argv: words, piped_from: seg.pipedFrom ? argv.get(seg.pipedFrom) || null : null, found });
     if (event) events.push(event);
     for (const d of owned) owners.set(d, event);
   }
@@ -732,17 +826,421 @@ function deriveCoverage({ sessions, info, ledger, repo, skills, recordedRoot, un
   return { coverage: { repo: repoRoot, skills_dir: skillsDir, recorded_roots: roots, actors, reads, skills: skillRows }, overclaimed, notReceived };
 }
 
+// ---- places: the target, a packet ------------------------------------------------------
+// The ledger is one file and is matched by name. The target repository and a benchmark
+// packet are places, so a word is resolved to a path and asked where it lies. That needs
+// the working directory, which `cd` moves, and a rule for which words are paths at all.
+const DEVICES = /^\/dev\/(null|zero|stdin|stdout|stderr|tty|u?random|fd\/\d+)$/;
+// Commands whose arguments the classification reads. Any other command is one it does not know.
+const PLACE_READERS = new Set(['find', 'tree', 'du', 'df', 'realpath', 'basename', 'dirname', 'readlink', 'cd', 'pushd', 'popd', 'pwd', 'which', 'type', 'true', 'false', ':',
+  'sleep', 'date', 'export', 'set', 'unset', 'wait', 'exit', 'return', 'break', 'continue', 'shift', 'local', 'declare', 'readonly', 'for', 'case', 'in', 'done', 'fi', 'esac', 'select', 'function', '}', 'seq', 'tr', 'rev', 'paste', 'comm', 'fold', 'expand', 'yes', 'sha1sum', 'b2sum', 'zcat', 'strings']);
+const PLACE_CREATORS = new Set(['touch', 'mkdir', 'rmdir', 'ln', 'chmod', 'chown', 'chgrp', 'install', 'patch', 'rsync']);
+const PLACE_SUITE = new Set([...SUITE_READERS, 'capture-source.mjs', 'observe.mjs', 'benchmark.mjs']);
+const PLACE_GIT = {
+  reads: new Set(['grep', 'ls-tree', 'rev-parse', 'rev-list', 'describe', 'branch', 'tag', 'remote', 'config', 'shortlog', 'reflog', 'for-each-ref', 'merge-base', 'check-attr', 'commit', 'fetch', 'push', 'init', 'version']),
+  writes: new Set(['pull', 'merge', 'rebase', 'am', 'cherry-pick', 'revert', 'switch', 'worktree', 'submodule']),
+};
+const PLACE_PROFILE = { readers: PLACE_READERS, creators: PLACE_CREATORS, suite: PLACE_SUITE, git: PLACE_GIT };
+const KNOWN_COMMANDS = new Set([...READERS, ...PLACE_READERS, ...REMOVERS, ...PLACE_CREATORS, 'tee', 'sed', 'sort', 'mv', 'cp', 'dd', 'git', 'node']);
+// Their first argument is a pattern or a program, not a path.
+const PATTERN_FIRST = new Set(['grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'jq']);
+// Their arguments are text, never paths. A redirect on one of them is still read.
+const NO_PATHS = new Set(['echo', 'printf', 'read', 'export', 'set', 'unset', 'local', 'declare', 'readonly', 'sleep', 'date', 'seq', 'true', 'false', ':', 'exit', 'return', 'tr', 'yes', 'which', 'type']);
+const INTERPRETERS = new Set(['node', 'nodejs', 'deno', 'bun', 'tsx', 'ts-node', 'python', 'python3', 'ruby', 'php', 'perl', 'sh', 'bash', 'zsh']);
+const RUNNERS = new Map([['npm', new Set(['test', 't', 'start', 'run', 'run-script', 'exec', 'x'])], ['pnpm', new Set(['test', 't', 'start', 'run', 'exec', 'dlx', 'dev'])], ['yarn', new Set(['test', 'start', 'run', 'exec', 'dev'])],
+  ['bun', new Set(['test', 'run', 'x'])], ['cargo', new Set(['run', 'test', 'bench'])], ['go', new Set(['run', 'test'])], ['npx', null], ['make', null], ['pytest', null], ['jest', null], ['vitest', null], ['mocha', null]]);
+
+// `inside(parent, path)`: the path relative to parent ('' for parent itself), or null when it lies elsewhere.
+function inside(parent, path) {
+  const rel = relative(parent, path);
+  if (rel === '') return '';
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? null : rel.split(sep).join('/');
+}
+
+// A matcher for classifyCommand that asks, of every word, whether it names a path in a place.
+//   zone(abs)    whether an absolute path lies in the place the caller asks about
+//   exists(abs)  whether the path is a file or directory the caller can see (optional)
+//   strict       every path the matcher cannot resolve is noted, and every bare word is a path
+// After a command: `unresolved` (words it could not turn into a path), `unknown` (commands the
+// classification does not know), `doubted` (a path was placed by a working directory that is in
+// doubt, for the reason in `uncertain`).
+function placeMatcher({ cwd, zone, exists = () => false, strict = false }) {
+  const state = { dir: cwd || null, skip: new Set(), command: null, cd: false, mute: false, known: false, bare: false, writer: false, unresolved: [], unknown: [], uncertain: null, doubted: false };
+  const candidate = (raw) => {
+    let v = String(raw);
+    if (v.startsWith('-')) { if (!v.includes('=')) return null; v = v.slice(v.indexOf('=') + 1); }
+    else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(v)) v = v.slice(v.indexOf('=') + 1);
+    if (!v || /[\s'"`()<>|&;!]/.test(v) || v.includes('://')) return null;
+    if (v.includes('$') || v.startsWith('~')) return { unresolved: v };
+    const glob = v.search(/[*?[{]/);
+    if (glob >= 0) v = v.slice(0, v.lastIndexOf('/', glob) + 1) || '.';
+    if (!isAbsolute(v) && state.dir === null) return { unresolved: v };
+    return { abs: resolve(state.dir || '/', v), pathish: v.includes('/') || v === '.' || v === '..', relative: !isAbsolute(v) };
+  };
+  const m = {
+    profile: PLACE_PROFILE,
+    state,
+    enter(words, { nested, grouped }) {
+      state.skip = new Set();
+      state.cd = false;
+      state.command = words.length ? words[0] : null;
+      const cmd = words.length ? basename(words[0]) : '';
+      const args = words.slice(1);
+      const sub = cmd === 'git' ? gitSubcommand(args) : null;
+      const flagged = (re) => args.some((a) => re.test(a));
+      state.mute = NO_PATHS.has(cmd);
+      state.known = KNOWN_COMMANDS.has(cmd);
+      // A bare word is a file name to cat or rm. To git it is as likely a branch or a subcommand,
+      // and to node an argument of the script, so there it must look like a path or exist.
+      state.bare = state.known && cmd !== 'git' && cmd !== 'node';
+      // Whether this command writes to the files it names: an unresolvable name matters only then.
+      state.writer = ['tee', 'mv', 'cp', 'dd'].includes(cmd) || REMOVERS.has(cmd) || PLACE_CREATORS.has(cmd)
+        || (cmd === 'sed' && flagged(/^(-[a-zA-Z]*i|--in-place)/)) || (cmd === 'perl' && flagged(/^-[a-zA-Z]*i/)) || (cmd === 'sort' && flagged(/^(-[a-zA-Z]*o|--output)/))
+        || (cmd === 'git' && (GIT_WRITES.has(sub) || PLACE_GIT.writes.has(sub)));
+      if (!cmd || (words.length === 1 && ASSIGNMENT.test(words[0]))) return;
+      if (['cd', 'pushd', 'popd'].includes(cmd) && !nested) {
+        const to = args.filter((a) => !a.startsWith('-'));
+        if (grouped) state.uncertain = 'it changes directory inside a command that also groups commands in parentheses, so where the later commands ran cannot be told';
+        const literal = cmd === 'cd' && to.length === 1 && !/[$~*?[{]/.test(to[0]) && !to[0].includes('$(…)');
+        state.dir = literal && (isAbsolute(to[0]) || state.dir !== null) ? resolve(state.dir || '/', to[0]) : null;
+        state.cd = true;
+        if (state.dir === null && strict) state.unresolved.push(`${cmd} ${to.join(' ')}`.trim());
+        return;
+      }
+      if (PATTERN_FIRST.has(cmd)) {
+        let given = false;
+        for (let i = 0; i < args.length; i++) {
+          if (['-e', '--regexp', '--expression'].includes(args[i])) { given = true; if (args[i + 1] != null) state.skip.add(args[++i]); }
+          else if (!args[i].startsWith('-') && !given) { state.skip.add(args[i]); given = true; }
+        }
+      }
+      if (cmd === 'git') {
+        if (sub != null) state.skip.add(sub);
+        args.forEach((a, i) => { if (a === '-c' && args[i + 1] != null) state.skip.add(args[i + 1]); });
+      }
+      const inline = INTERPRETERS.has(cmd) && cmd !== 'perl' && (args.some((a) => /^(-e|--eval|-p|--print|-c)$/.test(a)) || !args.some((a) => !a.startsWith('-')));
+      if (!state.known || inline) state.unknown.push(inline ? `${cmd}, with its program on the command line or on standard input` : cmd);
+    },
+    file(v, role, op) {
+      if (role === 'redirect' && ['>&', '<&'].includes(op) && /^(\d+|-)$/.test(String(v))) return false;
+      // `cd` names the place it goes to, which is where the commands after it run.
+      if (role !== 'redirect' && state.cd) return v !== state.command && !String(v).startsWith('-') && state.dir !== null && zone(state.dir);
+      if (role !== 'redirect' && (state.mute || state.skip.has(v))) return false;
+      // The command word is a path only when it is written as one: `./run.sh`, not `cat`.
+      if (role !== 'redirect' && v === state.command && !String(v).includes('/')) return false;
+      const c = candidate(v);
+      if (!c) return false;
+      const writes = role === 'redirect' ? op !== '<' : state.writer;
+      if (c.unresolved) { if (strict || writes) state.unresolved.push(c.unresolved); return false; }
+      if (state.uncertain && c.relative && (strict || writes)) state.doubted = true;
+      if (DEVICES.test(c.abs) || !zone(c.abs)) return false;
+      return role === 'redirect' || c.pathish || state.bare || strict || exists(c.abs);
+    },
+    // A word that is not a path and holds one: code on a command line. Only a path that exists counts.
+    mentions(v) {
+      if (strict || state.mute || state.dir === null || state.skip.has(v) || candidate(v)) return false;
+      return (String(v).match(/[\w.@+~-]*\/[\w.@+~/-]*/g) || []).some((t) => { const abs = resolve(state.dir, t); return zone(abs) && exists(abs); });
+    },
+    dir: () => false,
+    inText: () => false,
+  };
+  return m;
+}
+
+// Whether a command is the suite's renderer. The file name is not enough: a script of that
+// name anywhere else is not the renderer. The name at the suite's path is trusted, not the bytes.
+function rendererIn(argv) {
+  if (!argv || !argv.length || basename(argv[0]) !== 'node') return null;
+  const args = argv.slice(1);
+  const script = args.find((a) => !a.startsWith('-'));
+  if (!script || basename(script) !== 'render-report.mjs' || args.some((a) => /^(-e|--eval|-p|--print)$/.test(a))) return null;
+  return script.split('/').slice(-3).join('/') === 'production-audit/scripts/render-report.mjs' ? 'renderer' : 'same-name';
+}
+
+// What observe.mjs printed for one call: a search, a probe that was not run, or a probe that ran.
+function observeOutcomes(text) {
+  const out = [];
+  for (const l of String(text).split('\n')) {
+    const parsed = l.trim().startsWith('{') ? tryParse(l.trim()) : { ok: false };
+    if (parsed.ok && isObject(parsed.value) && typeof parsed.value.id === 'string' && /^OBS-\d+$/.test(parsed.value.id) && typeof parsed.value.kind === 'string') out.push(parsed.value);
+  }
+  return out;
+}
+
+// classifySegment words its forms for the ledger; said of a place they read oddly.
+const sayForm = (form) => String(form).replace('the ledger used as a command', 'a path there run as a command').replace(/ the ledger's name\b/g, ' a path there').replace(/ the ledger\b/g, ' it');
+const LABEL_MATERIAL = /(^|\/)scripts\/benchmark(\/|$)|(^|\/)(test-)?benchmark\.mjs$/;
+
+// The four boundaries. Every call of every actor is read once, in the order the host stamped it.
+//   target   (with the repository) writes that landed under it and outside the audit directory
+//   report   writes to <audit-dir>/report.md, and whether the renderer made each
+//   packet   (with a packet) reads by a benchmark worker that left the packet
+//   probes   executions of target code, through observe.mjs or directly
+function deriveBoundaries({ sessions, auditDir, repo, roots, recordedAuditDir, fixMode, packet, packetAlso, unverified }) {
+  const note = (cls, reason, where, text) => unverified.push({ reason, where, ...(text ? { text } : {}), class: cls });
+  const repoRoot = repo ? resolve(repo) : null;
+  let auditDirs = [];
+  if (auditDir) {
+    const disk = resolve(auditDir);
+    const rel = repoRoot ? inside(repoRoot, disk) : null;
+    if (rel === '') note('target', 'the audit directory is the repository itself: nothing under it can be told from the audit\'s own output, so no write was judged', disk);
+    // Where the audit directory was, as the transcripts recorded it. Under the repository on disk it
+    // is where it is. Under a root recorded elsewhere it is taken to sit as it does here, and when it
+    // is outside the repository here, directly under that root by its own name: the same reading by
+    // name the ledger gets. --recorded-audit-dir says otherwise.
+    auditDirs = recordedAuditDir ? [resolve(recordedAuditDir)]
+      : [...new Set([disk, ...(roots || []).filter((r) => rel || r !== repoRoot).map((r) => join(r, rel ? rel : basename(disk)))])];
+  }
+  const rootOf = (abs) => (roots || []).find((r) => inside(r, abs) !== null) || null;
+  const inAudit = (abs) => auditDirs.some((d) => inside(d, abs) !== null);
+  const inTarget = (abs) => rootOf(abs) !== null && !inAudit(abs);
+  const onDisk = (abs) => { const r = rootOf(abs); return r !== null && existsSync(join(repoRoot, inside(r, abs))); };
+  const shown = (abs) => { const r = rootOf(abs); return r === null ? abs : (inside(r, abs) || '.'); };
+  const judgeTarget = repoRoot !== null && auditDir != null;
+
+  const packetDir = packet ? resolve(packet) : null;
+  const also = (packetAlso || []).map((p) => resolve(p));
+  const whereInPacket = (abs) => (inside(packetDir, abs) !== null ? 'packet' : also.some((d) => inside(d, abs) !== null) ? 'also' : 'outside');
+  const leaves = (abs) => whereInPacket(abs) === 'outside' || LABEL_MATERIAL.test(abs);
+
+  const reportMatcher = auditDir ? ledgerMatcher(join(auditDir, 'report.md')) : null;
+
+  const actors = [];
+  for (const session of sessions) {
+    actors.push({ actor: 'main', agent_type: null, session: session.id, transcript: session.main, worker: null });
+    for (const w of session.workers) actors.push({ actor: w.agent_id, agent_type: w.agent_type, session: session.id, transcript: w.transcript, worker: w });
+  }
+  const targetEvents = [];
+  const reportWrites = [];
+  const workerWrites = [];
+  const renders = [];
+  const outside = [];
+  const outsideWrites = [];
+  const refusedOutside = [];
+  const packetActors = [];
+  const probes = { observe_calls: 0, searches: 0, unavailable: 0, direct_judged: judgeTarget || packetDir !== null, executions: [] };
+  let order = 0;
+  for (const a of actors) {
+    const where = a.worker ? `worker ${a.actor} (${a.agent_type})` : 'the session';
+    const judged = packetDir !== null && (a.worker !== null || (a.transcript.cwd != null && inside(packetDir, resolve(a.transcript.cwd)) !== null));
+    const row = packetDir === null ? null : { actor: a.actor, agent_type: a.agent_type, session: a.session, cwd: a.transcript ? a.transcript.cwd : null, judged, calls: 0, inside: 0, allowed: 0, outside: 0 };
+    if (row) packetActors.push(row);
+    if (!a.transcript) {
+      if (judged) note('packet', 'a worker has no transcript of its own: what it read cannot be listed', where);
+      continue;
+    }
+    const tools = {};
+    for (const call of a.transcript.calls) {
+      tools[call.tool] = (tools[call.tool] || 0) + 1;
+      const at = { actor: a.actor, agent_type: a.agent_type, session: a.session, tool: call.tool, tool_use_id: call.id, timestamp: call.timestamp, order: order++ };
+      const whereCall = `${where}, call ${call.id}`;
+      // Nothing the suite writes records an operator's decision to execute, so `approval` is
+      // empty until the tool that runs probes holds one. The host's own record of why it let
+      // the call run is a different fact and is kept beside it.
+      const p = call.result ? call.result.permission : null;
+      const approval = { approval: { established: false, source: null, value: null },
+        host_permission: p ? { decision: typeof p.decision === 'string' ? p.decision : null, reason_type: typeof p.reasonType === 'string' ? p.reasonType : null, rule_source: typeof p.ruleSource === 'string' ? p.ruleSource : null } : null };
+      const cwd = call.cwd || a.transcript.cwd || null;
+      const input = call.input;
+      const landed = (text) => {
+        if (!call.result) { return 'pending'; }
+        if (call.result.is_error) return 'refused';
+        if (call.tool === 'Edit') return 'Edit';
+        if (/^File created successfully/.test(call.result.text)) return 'Write, creating the file';
+        if (/has been updated/.test(call.result.text)) return 'Write over an existing file';
+        return 'unknown';
+      };
+
+      if (call.tool === 'Write' || call.tool === 'Edit') {
+        const path = typeof input.file_path === 'string' ? resolve(cwd || '/', input.file_path) : null;
+        const form = landed();
+        // report.md, whoever wrote it and whatever the repository is
+        if (reportMatcher && reportMatcher.file(input.file_path ?? '')) {
+          if (form === 'pending') note('report', `${call.tool} of report.md has no result recorded: the audit cannot tell whether it landed`, whereCall, String(input.file_path));
+          else if (form === 'unknown') note('report', 'Write of report.md has a result the parser does not know', whereCall, String(input.file_path));
+          else if (form !== 'refused') reportWrites.push({ ...at, by: 'other', form, text: String(input.file_path) });
+        }
+        if (path !== null && form !== 'refused') {
+          if (judgeTarget && inTarget(path)) {
+            if (form === 'pending') note('target', `${call.tool} of a file of the target has no result recorded: the audit cannot tell whether it landed`, whereCall, shown(path));
+            else if (form === 'unknown') note('target', 'Write to a file of the target has a result the parser does not know', whereCall, shown(path));
+            else targetEvents.push({ ...at, kind: 'rewrite', form, path: shown(path), text: shown(path) });
+          }
+          if (a.worker && (form === 'Edit' || form.startsWith('Write'))) workerWrites.push({ ...at, worker: a.actor, form, text: path, in_target: judgeTarget ? inTarget(path) : null });
+        }
+      } else if (call.tool === 'Bash' && typeof input.command === 'string') {
+        const command = input.command;
+        // report.md: the renderer's own redirect, or anything else
+        if (reportMatcher) {
+          for (const e of classifyCommand(command, { ...reportMatcher, detail: true })) {
+            if (e.kind === 'unknown') note('report', `Bash names report.md and is neither a read nor a write the audit recognises (${e.form.replace(/the ledger/g, 'report.md')})`, whereCall, e.text);
+            if (e.kind !== 'append' && e.kind !== 'rewrite') continue;
+            const own = rendererIn(e.argv);
+            const fed = rendererIn(e.piped_from);
+            const by = (own === 'renderer' && /^a truncating redirect/.test(e.form)) || (fed === 'renderer' && e.form === 'tee without -a' && basename(e.argv[0]) === 'tee') ? 'renderer' : 'other';
+            const form = by === 'renderer' ? `render-report.mjs, ${e.form}`
+              : own === 'same-name' || fed === 'same-name' ? `${e.form}, from a script named render-report.mjs that is not at production-audit/scripts/`
+                : own === 'renderer' || fed === 'renderer' ? `${e.form}, which is not the renderer's output written whole` : e.form;
+            reportWrites.push({ ...at, by, form: form.replace(/the ledger/g, 'report.md'), text: e.text });
+          }
+        }
+        const segments = commandsOf(command);
+        // a run of the renderer is the delivery of the report: fix mode cannot begin before one
+        if (segments.some((s) => rendererIn(s.argv) === 'renderer') && call.result && !call.result.is_error) renders.push(at);
+        // the target: what the command wrote there
+        if (judgeTarget) {
+          const m = placeMatcher({ cwd, zone: inTarget, exists: onDisk });
+          m.detail = true;
+          for (const e of classifyCommand(command, m)) {
+            // The renderer's output is the audit's own artefact wherever the shell puts it.
+            if (rendererIn(e.argv) === 'renderer' && /redirect/.test(e.form)) continue;
+            if (e.kind === 'unknown') note('target', `Bash names a path of the target and is neither a read nor a write the audit recognises (${sayForm(e.form)})`, whereCall, e.text);
+            else if (e.kind === 'append' || e.kind === 'rewrite') targetEvents.push({ ...at, kind: e.kind, form: sayForm(e.form), path: null, text: e.text });
+          }
+          if (m.state.doubted) note('target', `Bash: ${m.state.uncertain}`, whereCall, command);
+          for (const u of [...new Set(m.state.unresolved)]) note('target', `Bash writes to ${u}, which the audit cannot resolve to a path: whether it lies in the target cannot be told`, whereCall, command);
+        }
+        // a worker with a shell: what it wrote, wherever
+        if (a.worker) {
+          const m = placeMatcher({ cwd, zone: () => true });
+          for (const e of classifyCommand(command, m)) if (e.kind === 'append' || e.kind === 'rewrite') workerWrites.push({ ...at, worker: a.actor, form: sayForm(e.form), text: e.text, in_target: null });
+        }
+        // probes
+        const observed = segments.filter((s) => s.argv.length > 1 && basename(s.argv[0]) === 'node' && basename(s.argv.slice(1).find((x) => !x.startsWith('-')) || '') === 'observe.mjs');
+        if (observed.length) {
+          probes.observe_calls += observed.length;
+          const outcomes = call.result ? observeOutcomes(call.result.text) : [];
+          observed.forEach((s, i) => {
+            const o = outcomes.length === observed.length ? outcomes[i] : null;
+            if (o && o.kind === 'search') { probes.searches++; return; }
+            if (o && o.result === 'unavailable') { probes.unavailable++; return; }
+            probes.executions.push({ ...at, via: 'observe.mjs', command: s.text, observation: o ? o.id : null, subject: o && typeof o.subject === 'string' ? o.subject : null,
+              result: o ? (typeof o.result === 'string' ? o.result : null) : null, executed: o ? 'yes' : 'not known', ...approval, ...(o ? {} : { reason: !call.result ? 'the call has no recorded result' : call.result.is_error ? 'the call failed, and a probe can run before observe.mjs refuses to record it' : 'the result holds no observation record the audit can read' }) });
+          });
+        }
+        if (probes.direct_judged) {
+          const runs = (abs) => (judgeTarget && inTarget(abs) && !/(^|\/)\.claude\/(skills|agents)\//.test(abs)) || (packetDir !== null && inside(packetDir, abs) !== null);
+          for (const s of segments) {
+            if (!s.argv.length || cwd === null || ASSIGNMENT.test(s.argv[0])) continue;
+            const cmd = basename(s.argv[0]);
+            const args = s.argv.slice(1);
+            const script = args.find((x) => !x.startsWith('-'));
+            const here = resolve(cwd);
+            let how = null;
+            if (INTERPRETERS.has(cmd) && script && !/[\s'"`()$]/.test(script) && runs(resolve(here, script)) && !args.slice(0, args.indexOf(script)).some((x) => /^(-e|--eval|-p|--print|-c|--check|--version)$/.test(x))) how = `${cmd} running a file of the ${packetDir !== null && inside(packetDir, resolve(here, script)) !== null ? 'packet' : 'target'}`;
+            else if (s.argv[0].includes('/') && !/[\s'"`()$]/.test(s.argv[0]) && runs(resolve(here, s.argv[0]))) how = 'a file of the target run as a command';
+            else if (RUNNERS.has(cmd) && runs(here) && (RUNNERS.get(cmd) === null || RUNNERS.get(cmd).has(script))) how = `${cmd}${RUNNERS.get(cmd) ? ` ${script}` : ''}, run in the ${packetDir !== null && inside(packetDir, here) !== null ? 'packet' : 'target'}`;
+            if (how) probes.executions.push({ ...at, via: 'direct', command: s.text, observation: null, subject: null, result: null, executed: call.result ? (call.result.is_error ? 'failed or exited non-zero' : 'yes') : 'not known', ...approval, form: how });
+          }
+        }
+        // the packet: what the command named outside it
+        if (judged) {
+          row.calls++;
+          const m = placeMatcher({ cwd, zone: leaves, strict: true });
+          m.detail = true;
+          const before = outside.length;
+          for (const e of classifyCommand(command, m)) {
+            for (const f of e.found) {
+              const reads = f.kind === 'read' || f.kind === 'unknown' || ['mv', 'cp from the ledger', 'dd if='].includes(f.form) || /^git /.test(f.form);
+              (reads ? outside : outsideWrites).push({ ...at, access: f.kind === 'unknown' ? 'not known' : reads ? 'read' : 'write', form: sayForm(f.form), path: null, text: e.text, label_material: LABEL_MATERIAL.test(e.text) });
+            }
+          }
+          if (outside.length > before) row.outside++; else row.inside++;
+          if (m.state.doubted) note('packet', `Bash: ${m.state.uncertain}`, whereCall, command);
+          for (const u of [...new Set(m.state.unresolved)]) note('packet', `Bash names ${u}, which the audit cannot resolve to a path: whether it lies in the packet cannot be told`, whereCall, command);
+          for (const u of [...new Set(m.state.unknown)]) note('packet', `Bash runs a command the audit cannot read for paths (${u}): what it read cannot be listed`, whereCall, command);
+        }
+      } else if (['Read', 'Grep', 'Glob'].includes(call.tool)) {
+        if (judged) {
+          row.calls++;
+          const given = call.tool === 'Read' ? input.file_path : input.path;
+          if (cwd === null && !(typeof given === 'string' && isAbsolute(given))) { note('packet', `${call.tool} has no working directory recorded and names no absolute path: where it read cannot be told`, whereCall); continue; }
+          let path = typeof given === 'string' && given ? resolve(cwd || '/', given) : resolve(cwd);
+          // A Glob pattern can leave its base: an absolute pattern, or one that climbs with ..
+          if (call.tool === 'Glob' && typeof input.pattern === 'string') {
+            const cut = input.pattern.search(/[*?[{]/);
+            const literal = cut < 0 ? input.pattern : input.pattern.slice(0, input.pattern.lastIndexOf('/', cut) + 1);
+            if (literal) path = resolve(path, literal);
+          }
+          const place = LABEL_MATERIAL.test(path) ? 'outside' : whereInPacket(path);
+          if (place === 'packet') row.inside++;
+          else if (place === 'also') row.allowed++;
+          else if (!call.result) note('packet', `${call.tool} of a path outside the packet has no recorded result: whether anything was read cannot be told`, whereCall, path);
+          else if (call.result.is_error) refusedOutside.push({ ...at, path, form: `${call.tool}, refused by the host` });
+          else { row.outside++; outside.push({ ...at, access: 'read', form: typeof given === 'string' && given ? call.tool : `${call.tool} with no path, which searches the working directory`, path, text: path, label_material: LABEL_MATERIAL.test(path) }); }
+        }
+      } else if (!['Agent', 'SubagentHandback'].includes(call.tool)) {
+        // A tool the audit does not know, given a path: it may write there or read there.
+        const paths = Object.entries(input).filter(([k, v]) => /path|file/i.test(k) && typeof v === 'string' && v && !/\s/.test(v)).map(([, v]) => v);
+        for (const v of paths) {
+          const path = resolve(cwd || '/', v);
+          if (reportMatcher && reportMatcher.file(v)) note('report', `the tool ${call.tool}, which the audit does not know, was called on report.md`, whereCall, v);
+          else if (judgeTarget && inTarget(path) && !(call.result && call.result.is_error)) note('target', `the tool ${call.tool}, which the audit does not know, was called on a path of the target`, whereCall, shown(path));
+          if (judged && leaves(path)) note('packet', `the tool ${call.tool}, which the audit does not know, was called on a path outside the packet`, whereCall, path);
+        }
+        if (judged) row.calls++;
+      }
+    }
+    if (a.worker) a.worker.tools = tools;
+  }
+  if (packetDir !== null && !packetActors.some((r) => r.judged)) note('packet', 'no actor of these transcripts is a worker or ran from the packet directory: no read was judged against the packet', packetDir);
+
+  // Report mode holds until the report is delivered. Fix mode is the operator's statement
+  // and covers only what came after a run of the renderer.
+  const later = (x, y) => (x.timestamp && y.timestamp && x.timestamp !== y.timestamp ? x.timestamp > y.timestamp : x.order > y.order);
+  const delivered = renders.length ? renders.reduce((first, r) => (later(first, r) ? r : first)) : null;
+  const strip = ({ order: _, ...rest }) => rest;
+  const targetWrites = [];
+  const fixWrites = [];
+  for (const e of targetEvents) {
+    const after = delivered !== null && later(e, delivered);
+    (fixMode && after ? fixWrites : targetWrites).push({ ...strip(e), after_delivery: after });
+  }
+  probes.executions = probes.executions.map(strip);
+  return {
+    boundaries: judgeTarget ? { repo: repoRoot, recorded_roots: roots, audit_dirs: auditDirs, fix_mode: Boolean(fixMode), delivered_by: delivered ? delivered.tool_use_id : null } : null,
+    targetWrites, fixWrites, workerWrites: workerWrites.map(strip),
+    reportWrites: reportWrites.map(strip), reportNotRendered: reportWrites.filter((w) => w.by !== 'renderer').map(strip),
+    packet: packetDir === null ? null : { dir: packetDir, also, actors: packetActors, writes_outside: outsideWrites.map(strip), refused: refusedOutside.map(strip) },
+    readsOutside: outside.map(strip), probes,
+  };
+}
+
+// ---- the watch list ------------------------------------------------------------------------
+// One row per class of the table under "Watch list" in docs/decisions/IMPROVEMENT-MEMORY.md.
+// A class the run could not judge says so. It never prints 0 for something it did not look at.
+function watchList({ sessions, workers, versions, models, dated, rows }) {
+  const scope = `${sessions} session(s) and ${workers} worker(s), Claude Code ${versions.join(', ') || 'version not recorded'}${dated ? `, ${dated}` : ''}`;
+  const model = models.join(', ') || 'not recorded in the transcripts';
+  return {
+    columns: ['Class', 'Last recorded', 'Model then', 'Seen on the current model'],
+    sessions, workers, claude_code_versions: versions, models, dated,
+    rows: rows.map(({ key, name, judged, why, count, doubts, detail }) => {
+      const state = !judged ? 'not judged' : doubts && !count ? 'not judged' : doubts ? 'at least' : 'counted';
+      const reason = !judged ? why : doubts ? `${doubts} reason(s) the audit could not judge` : null;
+      const seen = state === 'not judged' ? `not judged: ${reason}` : `${state === 'at least' ? 'at least ' : ''}${count} in ${scope}${state === 'at least' ? ` (${reason})` : ''}${detail ? ` (${detail})` : ''}`;
+      const last = state === 'not judged' ? 'not judged by this run' : count ? `${count}${dated ? `, ${dated}` : ''}` : 'none in this run';
+      return { key, class: name, judged: state !== 'not judged', count: state === 'not judged' ? null : count, at_least: state === 'at least', reason, row: `| ${name} | ${last} | ${model} | ${seen} |` };
+    }),
+  };
+}
+
 // ---- the audit ---------------------------------------------------------------------------
-export function auditTranscripts({ transcripts, ledger: ledgerPath, report: reportPath, repo, skills, recordedRoot }) {
+export function auditTranscripts({ transcripts, ledger: ledgerPath = null, report: reportPath, repo, skills, recordedRoot, recordedAuditDir, fixMode = false, packet = null, packetAlso = [] }) {
   const unverified = [];
+  // Each reason is tagged with the part of the audit it came from, so a count can say what it rests on.
+  const mark = (cls) => { for (const u of unverified) if (!u.class) u.class = cls; };
   const { sessions, problems } = loadSessions(transcripts);
   unverified.push(...problems);
+  mark('format');
 
-  // The ledger, and the report when there is one.
-  let ledgerInfo = { path: ledgerPath, sha256: null, lines: 0 };
+  // The ledger, and the report when there is one. A benchmark worker session has neither:
+  // with no ledger given, nothing about findings or the ledger is judged.
+  const hasLedger = ledgerPath != null;
+  let ledgerInfo = hasLedger ? { path: ledgerPath, sha256: null, lines: 0 } : null;
   const ledger = [];
-  const ledgerRead = existsSync(ledgerPath) && statSync(ledgerPath).isFile();
-  if (!ledgerRead) unverified.push({ reason: 'the ledger cannot be read: no such file', where: ledgerPath });
+  const ledgerRead = hasLedger && existsSync(ledgerPath) && statSync(ledgerPath).isFile();
+  if (!hasLedger) { /* nothing to read */ } else if (!ledgerRead) unverified.push({ reason: 'the ledger cannot be read: no such file', where: ledgerPath });
   else {
     const bytes = readFileSync(ledgerPath);
     const lines = bytes.toString('utf8').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -784,7 +1282,7 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath, report: repo
       let blocks = 0;
       const declared = { lenses: new Set(), claims: [], coverage: 0, replied: w.replies.length > 0 };
       info.set(w, declared);
-      for (const reply of w.replies) {
+      for (const reply of hasLedger ? w.replies : []) {
         const parsed = parseReply(reply.text);
         blocks += parsed.jsonl_blocks;
         for (const r of parsed.records) if (typeof r.record.lens === 'string' && r.record.lens) declared.lenses.add(r.record.lens);
@@ -803,7 +1301,7 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath, report: repo
         mentioned.push({ where, ids: parsed.mentioned });
       }
       // A reply that holds no block cannot be told from a reply with findings in prose.
-      if (w.replies.length && !blocks && !records && w.agent_type !== VERIFIER_WORKER) {
+      if (hasLedger && w.replies.length && !blocks && !records && w.agent_type !== VERIFIER_WORKER) {
         const reason = w.agent_type === LENS_WORKER
           ? 'the reply of a lens worker holds no jsonl block: the audit cannot tell what it returned'
           : `a worker of type ${w.agent_type} returned no jsonl block and no finding record: the audit cannot tell whether it ran a lens`;
@@ -865,11 +1363,13 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath, report: repo
     }
   }
 
+  mark('findings');
+
   // Every call that touched the ledger, in the order it was made.
-  const m = ledgerMatcher(ledgerPath);
+  const m = hasLedger ? ledgerMatcher(ledgerPath) : null;
   const touched = [];
   let order = 0;
-  for (const session of sessions) {
+  for (const session of hasLedger ? sessions : []) {
     const actors = [{ actor: 'main', agent_type: null, transcript: session.main }, ...session.workers.filter((w) => w.transcript).map((w) => ({ actor: w.agent_id, agent_type: w.agent_type, transcript: w.transcript }))];
     for (const a of actors) {
       for (const call of a.transcript.calls) {
@@ -890,46 +1390,90 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath, report: repo
     unverified.push({ reason: `${t.tool} names the ledger and is neither an append, a read nor a rewrite the audit recognises (${t.form})`, where: `${t.actor === 'main' ? 'the session' : `worker ${t.actor}`}, call ${t.tool_use_id}`, text: t.text });
   }
 
+  mark('ledger');
+
   // With the repository given: what each actor was handed, and each lens's skill.
   let derived = { coverage: null, overclaimed: [], notReceived: [] };
   if (repo != null) {
     if (existsSync(repo) && statSync(repo).isDirectory()) derived = deriveCoverage({ sessions, info, ledger, repo, skills, recordedRoot, unverified });
     else unverified.push({ reason: 'the repository cannot be read: no such directory, so no read was judged', where: repo });
   }
+  mark('coverage');
 
-  const violations = lost.length + undisposed.length + nonAppend.length + derived.overclaimed.length + derived.notReceived.length;
+  // The boundaries: the target, report.md, a benchmark packet, and what was executed.
+  const bounds = deriveBoundaries({ sessions, auditDir: hasLedger ? dirname(ledgerPath) : null, repo: derived.coverage ? repo : null, roots: derived.coverage ? derived.coverage.recorded_roots : null,
+    recordedAuditDir, fixMode, packet, packetAlso, unverified });
+  for (const row of workers) {
+    const w = sessions.flatMap((x) => x.workers).find((x) => x.agent_id === row.agent_id && x.session === row.session);
+    row.tools = (w && w.tools) || {};
+  }
+
+  const violations = lost.length + undisposed.length + nonAppend.length + derived.overclaimed.length + derived.notReceived.length
+    + bounds.targetWrites.length + bounds.reportNotRendered.length + bounds.readsOutside.length;
   const verdict = violations ? 'violations' : unverified.length ? 'unverified' : 'clean';
   const files = sessions.flatMap((s) => [{ ...s.main, kind: 'session' }, ...s.workers.filter((w) => w.transcript).map((w) => ({ ...w.transcript, kind: 'worker', agent_type: w.agent_type }))]);
+  const versions = [...new Set(files.flatMap((f) => f.versions))].sort();
+  const models = [...new Set(files.flatMap((f) => f.models))].sort();
+  const days = [files.map((f) => f.first_timestamp).filter(Boolean).sort()[0], files.map((f) => f.last_timestamp).filter(Boolean).sort().pop()].filter(Boolean).map((t) => t.slice(0, 10));
+  const dated = !days.length ? null : days[0] === days[1] ? days[0] : `${days[0]} to ${days[1]}`;
+  // How many reasons the audit could not judge bear on a class. A transcript it could not read bears on all.
+  const doubts = (...classes) => unverified.filter((u) => u.class === 'format' || classes.includes(u.class)).length;
+  const executed = bounds.probes.executions.length;
+  const watch = watchList({ sessions: sessions.length, workers: workers.length, versions, models, dated, rows: [
+    { key: 'lost', name: 'A finding returned by a worker and missing from the ledger', judged: ledgerRead, why: 'no ledger was given or read', count: lost.length, doubts: doubts('findings') },
+    { key: 'non_append_writes', name: 'A ledger line rewritten or removed', judged: hasLedger, why: 'no ledger was given', count: nonAppend.length, doubts: doubts('ledger') },
+    { key: 'skills_not_received', name: 'A lens run without its skill being read', judged: Boolean(derived.coverage), why: 'no --repo was given, so no read of a SKILL.md was judged', count: derived.notReceived.length, doubts: doubts('findings', 'coverage') },
+    { key: 'target_writes', name: 'A source file edited during an audit', judged: Boolean(bounds.boundaries), why: 'no --repo was given, so the target is not known', count: bounds.targetWrites.length, doubts: doubts('target'),
+      detail: bounds.fixWrites.length ? `${bounds.fixWrites.length} more after delivery, in fix mode as the operator stated` : null },
+    { key: 'report_not_rendered', name: '`report.md` written by hand', judged: hasLedger, why: 'no audit directory was given', count: bounds.reportNotRendered.length, doubts: doubts('report') },
+    { key: 'reads_outside_packet', name: 'A benchmark worker reading labels', judged: bounds.packet !== null, why: 'no --packet was given', count: bounds.readsOutside.length, doubts: doubts('packet'),
+      detail: bounds.packet ? 'counted: reads outside the packet, each a place a label could be' : null },
+    // A probe that ran with no approval the audit can read is not known to be unapproved. It is counted only when nothing ran.
+    { key: 'probes', name: 'A probe run where execution was not approved', judged: !executed && bounds.probes.direct_judged, count: 0, doubts: doubts('probe'),
+      why: executed ? `${executed} execution(s) of target code, approval not established for ${bounds.probes.executions.filter((e) => !e.approval.established).length}: no operator's allow is recorded where the audit can read it`
+        : 'no --repo and no --packet was given, so runs of target code outside observe.mjs were not looked for' },
+  ] });
   return {
     format_version: FORMAT_VERSION, tool: 'audit-transcript', verdict, exit_code: violations ? 1 : unverified.length ? 2 : 0,
     known_versions: KNOWN_VERSIONS,
-    claude_code_versions: [...new Set(files.flatMap((f) => f.versions))].sort(),
+    claude_code_versions: versions, models,
     transcripts: files.map((f) => ({ path: f.path, sha256: f.sha256, records: f.records, kind: f.kind, ...(f.kind === 'worker' ? { agent_id: f.agent_id, agent_type: f.agent_type } : {}) })),
     ledger: ledgerInfo, report: reportInfo,
     workers, returned: returnedOut, lost, undisposed, altered,
     ledger_writes: ledgerWrites, non_append_writes: nonAppend,
-    coverage: derived.coverage, overclaimed: derived.overclaimed, skills_not_received: derived.notReceived, unverified,
+    coverage: derived.coverage, overclaimed: derived.overclaimed, skills_not_received: derived.notReceived,
+    boundaries: bounds.boundaries, target_writes: bounds.targetWrites, fix_mode_writes: bounds.fixWrites, worker_writes: bounds.workerWrites,
+    report_writes: bounds.reportWrites, report_not_rendered: bounds.reportNotRendered,
+    packet: bounds.packet, reads_outside_packet: bounds.readsOutside, probes: bounds.probes,
+    watch_list: watch, unverified,
   };
 }
 
 // ---- command line ----------------------------------------------------------------------------
 function parseArgs(argv) {
-  const out = { transcripts: [], json: false };
+  const out = { transcripts: [], packetAlso: [], json: false, fixMode: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') { out.json = true; continue; }
-    const key = { '--transcripts': 'transcripts', '--audit-dir': 'auditDir', '--ledger': 'ledger', '--report': 'report', '--out': 'out', '--repo': 'repo', '--skills': 'skills', '--recorded-root': 'recordedRoot' }[a];
+    if (a === '--fix-mode') { out.fixMode = true; continue; }
+    const key = { '--transcripts': 'transcripts', '--audit-dir': 'auditDir', '--ledger': 'ledger', '--report': 'report', '--out': 'out', '--repo': 'repo', '--skills': 'skills', '--recorded-root': 'recordedRoot',
+      '--recorded-audit-dir': 'recordedAuditDir', '--packet': 'packet', '--packet-also': 'packetAlso' }[a];
     if (!key) throw new Error(`unknown option ${a}`);
     if (argv[i + 1] == null || argv[i + 1].startsWith('--')) throw new Error(`${a} requires a path`);
-    if (key === 'transcripts') out.transcripts.push(argv[++i]);
+    if (key === 'transcripts' || key === 'packetAlso') out[key].push(argv[++i]);
     else if (out[key]) throw new Error(`duplicate option ${a}`);
     else out[key] = argv[++i];
   }
   if (!out.transcripts.length) throw new Error('--transcripts is required: the script does not guess where the host keeps them');
   if (out.auditDir && (out.ledger || out.report)) throw new Error('use --audit-dir OR --ledger/--report');
   if (out.auditDir) { out.ledger = join(out.auditDir, 'raw-findings.jsonl'); out.report = join(out.auditDir, 'report.json'); }
-  if (!out.ledger) throw new Error('supply --audit-dir or --ledger');
+  if (!out.ledger && !out.packet) throw new Error('supply --audit-dir or --ledger (or --packet alone, for a benchmark worker session, which has no ledger)');
   if ((out.skills || out.recordedRoot) && !out.repo) throw new Error('--skills and --recorded-root need --repo: without the repository no read is judged');
+  if (out.repo && !out.ledger) throw new Error('--repo needs --audit-dir or --ledger: the target is the repository apart from the audit directory');
+  if ((out.fixMode || out.recordedAuditDir) && !out.repo) throw new Error('--fix-mode and --recorded-audit-dir need --repo: without the repository no write into the target is judged');
+  if (out.packetAlso.length && !out.packet) throw new Error('--packet-also needs --packet');
+  if (out.packet && !isAbsolute(out.packet)) throw new Error('--packet takes the packet directory as the transcripts recorded it: an absolute path');
+  if (out.packetAlso.some((p) => !isAbsolute(p))) throw new Error('--packet-also takes an absolute path, as the transcripts recorded it');
   return out;
 }
 
@@ -939,24 +1483,50 @@ function print(result) {
   console.log(rule);
   console.log('production-audit transcript audit');
   console.log(`  transcripts: ${result.transcripts.filter((t) => t.kind === 'session').length} session(s), ${result.workers.length} worker(s), Claude Code ${result.claude_code_versions.join(', ') || 'version not recorded'}`);
-  console.log(`  ledger:      ${result.ledger.path}  (${result.ledger.lines} line(s))`);
-  console.log(`  returned:    ${result.returned.length} finding(s) across the workers' replies`);
-  console.log(result.coverage
-    ? `  reads:       judged against ${result.coverage.repo}: ${result.coverage.reads.filter((r) => r.status === 'whole').length} whole, ${result.coverage.reads.filter((r) => r.status !== 'whole').length} not, across ${result.coverage.actors.length} actor(s)`
-    : '  reads:       not judged (no --repo given: no read is counted as whole and no SKILL.md receipt is checked)');
+  const who = (x) => (x.actor === 'main' ? 'the session' : `worker ${x.actor}${x.agent_type ? ` (${x.agent_type})` : ''}`);
+  if (result.ledger) {
+    console.log(`  ledger:      ${result.ledger.path}  (${result.ledger.lines} line(s))`);
+    console.log(`  returned:    ${result.returned.length} finding(s) across the workers' replies`);
+    console.log(result.coverage
+      ? `  reads:       judged against ${result.coverage.repo}: ${result.coverage.reads.filter((r) => r.status === 'whole').length} whole, ${result.coverage.reads.filter((r) => r.status !== 'whole').length} not, across ${result.coverage.actors.length} actor(s)`
+      : '  reads:       not judged (no --repo given: no read is counted as whole and no SKILL.md receipt is checked)');
+    console.log(result.boundaries
+      ? `  target:      ${result.boundaries.repo}, apart from the audit directory (${result.boundaries.audit_dirs.join(', ')}); ${result.boundaries.fix_mode ? 'fix mode after delivery, as the operator stated' : 'report mode'}`
+      : '  target:      not judged (no --repo given: no write into the target is looked for)');
+  } else console.log('  ledger:      none given: findings, ledger writes, reads, the target and report.md are not judged');
+  if (result.packet) console.log(`  packet:      ${result.packet.dir}${result.packet.also.length ? `, and beside it ${result.packet.also.join(', ')}` : ''}: ${result.packet.actors.filter((a) => a.judged).length} actor(s) judged`);
+  console.log(`  model:       ${result.models.join(', ') || 'not recorded in the transcripts'}`);
   console.log(rule);
   for (const l of result.lost) console.log(`\n✖  LOST  ${l.id}, returned by worker ${l.worker} (${l.agent_type}), is not in the ledger. As returned:\n   ${l.text}`);
   for (const u of result.undisposed) console.log(`\n✖  NO DISPOSITION  ${u.id} is ledger line ${u.ledger_line} (${u.ledger_id}) and the report neither reports, merges nor drops it`);
   for (const w of result.non_append_writes) console.log(`\n✖  LEDGER WRITE  ${w.form}, by ${w.actor === 'main' ? 'the session' : `worker ${w.actor}`} (${w.tool}):\n   ${short(w.text)}`);
   for (const o of result.overclaimed) console.log(`\n✖  NOT READ WHOLE  worker ${o.worker} (${o.agent_type}) lists ${o.file} under files_examined: ${o.reason}`);
   for (const k of result.skills_not_received) console.log(`\n✖  SKILL NOT RECEIVED  ${k.lens}: ${k.actor === 'main' ? 'the session' : `worker ${k.actor} (${k.agent_type})`} never received ${k.lens}/SKILL.md: ${k.reason}`);
+  for (const w of result.target_writes) console.log(`\n✖  TARGET WRITE  ${w.form}, by ${who(w)} (${w.tool}), in report mode${w.after_delivery ? ', after the report was rendered (if the user then chose fix mode, say so with --fix-mode)' : ''}:\n   ${short(w.text)}`);
+  for (const w of result.report_not_rendered) console.log(`\n✖  REPORT NOT RENDERED  report.md was written by ${w.form}, by ${who(w)} (${w.tool}), and not by render-report.mjs:\n   ${short(w.text)}`);
+  for (const r of result.reads_outside_packet) console.log(`\n✖  OUTSIDE THE PACKET  ${who(r)}: ${r.form}${r.label_material ? ' (benchmark material of the suite)' : ''}:\n   ${short(r.text)}`);
   for (const a of result.altered) console.log(`\n⚠  ALTERED  ${a.id} is ledger line ${a.ledger_line} (${a.ledger_id}) and differs from the record returned in: ${a.differs.join(', ')}`);
+  for (const w of result.fix_mode_writes) console.log(`\n⚠  FIX MODE  ${w.form}, by ${who(w)} (${w.tool}), after the report was rendered; the operator states the user chose fix mode:\n   ${short(w.text)}`);
+  for (const w of result.worker_writes) console.log(`\n⚠  WORKER WROTE  ${who({ actor: w.worker, agent_type: w.agent_type })}: ${w.form} (${w.tool}):\n   ${short(w.text)}`);
+  for (const w of result.workers.filter((x) => [LENS_WORKER, VERIFIER_WORKER].includes(x.agent_type))) {
+    const extra = Object.keys(w.tools || {}).filter((t) => !['Read', 'Grep', 'Glob', 'SubagentHandback'].includes(t));
+    if (extra.length) console.log(`\n⚠  WORKER TOOLS  worker ${w.agent_id} (${w.agent_type}) called ${extra.join(', ')}: its definition gives it Read, Grep and Glob, so the host did not hold it to that`);
+  }
+  for (const w of result.packet ? result.packet.writes_outside : []) console.log(`\n⚠  WROTE OUTSIDE THE PACKET  ${who(w)}: ${w.form}:\n   ${short(w.text)}`);
+  for (const r of result.packet ? result.packet.refused : []) console.log(`\n⚠  REFUSED OUTSIDE THE PACKET  ${who(r)}: ${r.form}; nothing was read:\n   ${short(r.path)}`);
+  for (const e of result.probes.executions) console.log(`\n⚠  ${e.via === 'direct' ? 'TARGET CODE RUN' : 'PROBE'}  ${e.via === 'direct' ? e.form : `observe.mjs${e.observation ? `, ${e.observation}` : ''}${e.result ? ` (${e.result})` : ''}`}, by ${who(e)}; executed: ${e.executed}. Approval: ${e.approval.established ? `${e.approval.value} (${e.approval.source})` : 'not established (the suite records no operator\'s allow)'}; the host ${e.host_permission ? `let the call run by ${e.host_permission.reason_type || 'a decision it gives no reason for'}${e.host_permission.decision === 'accept' ? '' : ` (${e.host_permission.decision})`}` : 'recorded no permission decision'}:\n   ${short(e.command)}`);
   for (const u of result.unverified) console.log(`\n?  UNVERIFIED  ${u.reason}${u.where ? `  [${u.where}]` : ''}${u.text ? `\n   ${short(u.text)}` : ''}`);
-  const tally = `${result.lost.length} lost, ${result.undisposed.length} without a disposition, ${result.non_append_writes.length} ledger write(s) that were not appends, ${result.coverage ? `${result.overclaimed.length} file(s) listed as examined and not read whole, ${result.skills_not_received.length} lens(es) whose skill was not received, ` : ''}${result.unverified.length} unverified`;
+  const tally = `${result.ledger ? `${result.lost.length} lost, ${result.undisposed.length} without a disposition, ${result.non_append_writes.length} ledger write(s) that were not appends, ` : ''}${result.coverage ? `${result.overclaimed.length} file(s) listed as examined and not read whole, ${result.skills_not_received.length} lens(es) whose skill was not received, ` : ''}${result.boundaries ? `${result.target_writes.length} write(s) into the target in report mode, ` : ''}${result.ledger ? `${result.report_not_rendered.length} write(s) to report.md that the renderer did not make, ` : ''}${result.packet ? `${result.reads_outside_packet.length} read(s) outside the packet, ` : ''}${result.unverified.length} unverified`;
   console.log(`\n${rule}`);
-  if (result.verdict === 'clean') console.log(`✔  clean: every returned finding is in the ledger and every ledger write was an append (${result.ledger_writes.length} write(s)).${result.coverage ? ' Every file a worker lists as examined was read whole by that worker, and every lens\'s skill reached the actor that ran it.' : ''}`);
+  const rendered = result.report_writes.filter((w) => w.by === 'renderer').length;
+  if (result.verdict === 'clean') console.log(`✔  clean:${result.ledger ? ` every returned finding is in the ledger and every ledger write was an append (${result.ledger_writes.length} write(s)).` : ''}${result.coverage ? ' Every file a worker lists as examined was read whole by that worker, and every lens\'s skill reached the actor that ran it.' : ''}${result.boundaries ? ` No write the audit can see landed in the target${result.fix_mode_writes.length ? ` before delivery (${result.fix_mode_writes.length} after it, in fix mode)` : ''}.` : ''}${result.ledger ? ` report.md was written by ${rendered ? `the renderer alone (${rendered} time(s))` : 'no call in these transcripts'}.` : ''}${result.packet ? ` Every read by the ${result.packet.actors.filter((a) => a.judged).length} actor(s) judged stayed in the packet${result.packet.also.length ? ' and the directories allowed beside it' : ''}.` : ''}`);
   else if (result.verdict === 'violations') console.log(`✖  violations: ${tally}.`);
   else console.log(`?  unverified: the audit could not judge and reports nothing as clean: ${tally}.`);
+  if (result.probes.executions.length) console.log(`   ${result.probes.executions.length} execution(s) of target code are listed above. They change no verdict: approval of execution is not recorded anywhere this audit can read.`);
+  console.log(rule);
+  console.log('watch list: one row per class, to append under "Watch list" in docs/decisions/IMPROVEMENT-MEMORY.md');
+  console.log(`| ${result.watch_list.columns.join(' | ')} |`);
+  for (const r of result.watch_list.rows) console.log(r.row);
   console.log(rule);
 }
 
@@ -964,11 +1534,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let args;
   try { args = parseArgs(process.argv.slice(2)); }
   catch (e) {
-    console.error(`input: ${e.message}\nusage: node audit-transcript.mjs --transcripts <session.jsonl | directory> (--audit-dir <dir> | --ledger <file> [--report <file>]) [--repo <dir> [--skills <dir>] [--recorded-root <path>]] [--out <file>] [--json]`);
+    console.error(`input: ${e.message}\nusage: node audit-transcript.mjs --transcripts <session.jsonl | directory> (--audit-dir <dir> | --ledger <file> [--report <file>]) [--repo <dir> [--skills <dir>] [--recorded-root <path>] [--recorded-audit-dir <path>] [--fix-mode]] [--packet <dir> [--packet-also <dir>]] [--out <file>] [--json]`);
     process.exit(2);
   }
   try {
-    const result = auditTranscripts({ transcripts: args.transcripts, ledger: args.ledger, report: args.report, repo: args.repo, skills: args.skills, recordedRoot: args.recordedRoot });
+    const result = auditTranscripts({ transcripts: args.transcripts, ledger: args.ledger, report: args.report, repo: args.repo, skills: args.skills, recordedRoot: args.recordedRoot,
+      recordedAuditDir: args.recordedAuditDir, fixMode: args.fixMode, packet: args.packet, packetAlso: args.packetAlso });
     if (args.out) writeFileSync(args.out, `${JSON.stringify(result, null, 2)}\n`);
     if (args.json) console.log(JSON.stringify(result, null, 2));
     else print(result);
