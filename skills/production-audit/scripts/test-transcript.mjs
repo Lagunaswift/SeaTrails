@@ -616,6 +616,10 @@ try {
     ok('a run of the renderer that failed delivered nothing: fix mode has not begun');
     expect(withRepo(variant(audited({ bash: `node /tmp/${'render-report.mjs'} audit/ > /tmp/r.md` }, SOURCE_EDIT)), '--fix-mode'), 1, 'violations');
     ok('a script elsewhere with the renderer\'s name is not a delivery');
+    const VERIFY = `node ${RENDERER} audit/ --repo . --assurance /external/evidence/run-01 --verify`;
+    const verifiedOnly = withRepo(variant(audited({ bash: VERIFY }, SOURCE_EDIT)), '--fix-mode');
+    expect(verifiedOnly, 1, 'violations'); assert.equal(verifiedOnly.out.target_writes[0].after_delivery, false); assert.equal(verifiedOnly.out.boundaries.delivered_by, null);
+    ok('a run of the renderer with --verify checks report.md and delivers nothing: fix mode has not begun');
 
     const created = inAudit({ write: `${CWD}/src/payments/refund.js`, content: 'export const refund = 1;\n', result: 'created' });
     expect(created, 1, 'violations'); assert.equal(created.out.target_writes[0].path, 'src/payments/refund.js'); assert.match(created.out.target_writes[0].form, /creating/);
@@ -769,6 +773,12 @@ try {
     flagged([{ bash: `node -e "console.log('# Report')" ${RENDERER} > audit/report.md` }]); flagged([{ bash: `node --eval="console.log('#')" ${RENDERER} > audit/report.md` }]); flagged([{ bash: `node --require ./tools/patch.cjs ${RENDERER} audit/ > audit/report.md` }]);
     ok('node with an option before the renderer\'s path can run other code (-e, --eval=, --require): not read as the renderer');
     flagged([{ bash: `node ${RENDERER} audit/ --legacy >> audit/report.md` }], /not the renderer's output written whole/); ok('the renderer appended to an existing report.md is not one render');
+    flagged([{ bash: `node ${RENDERER} audit/ --legacy --verify > audit/report.md` }], /--verify, which prints no report/);
+    flagged([{ bash: `node ${RENDERER} audit/ --verify --legacy | tee audit/report.md` }], /--verify, which prints no report/);
+    ok('the renderer with --verify redirected onto report.md empties the file: reported as a write the renderer did not make');
+    const verified = clean({ bash: RENDER_COMMAND }, { bash: `node ${RENDERER} audit/ --repo . --assurance /external/evidence/run-01 --verify` });
+    assert.deepEqual(verified.out.report_writes.map((w) => w.by), ['renderer']);
+    ok('the nearest clean case: a render onto report.md, then --verify with no redirect, which writes nothing');
     flagged([{ bash: `node ${RENDERER} audit/ --legacy | sed 's/high/medium/' | tee audit/report.md` }]); ok('the renderer\'s output passed through another command before it lands is not the renderer\'s output');
     flagged([{ bash: `node ${RENDERER} audit/ --legacy > /tmp/r.md && cp /tmp/r.md audit/report.md` }], /cp/); ok('a render to another file copied onto report.md is reported: render straight onto it');
     flagged([{ bash: "cat > audit/report.md <<'EOF'\n# Production audit\nEOF" }], /truncating redirect/); ok('a here-document written onto report.md is reported');

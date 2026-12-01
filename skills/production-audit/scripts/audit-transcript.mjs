@@ -952,11 +952,14 @@ function placeMatcher({ cwd, zone, exists = () => false, strict = false }) {
 // before the script can run other code (--eval=…, --require), so a command with one is not
 // read as the renderer. The file name is not enough either: a script of that name anywhere
 // else is not the renderer. The name at the suite's path is trusted, not the bytes.
+// With --verify it compares report.md with a fresh render and prints nothing on stdout:
+// that run is no render and no delivery (report-format.md).
 function rendererIn(argv) {
   if (!argv || argv.length < 2 || basename(argv[0]) !== 'node') return null;
   const script = argv[1];
   if (script.startsWith('-') || basename(script) !== 'render-report.mjs') return null;
-  return script.split('/').slice(-3).join('/') === 'production-audit/scripts/render-report.mjs' ? 'renderer' : 'same-name';
+  if (script.split('/').slice(-3).join('/') !== 'production-audit/scripts/render-report.mjs') return 'same-name';
+  return argv.slice(2).includes('--verify') ? 'verify' : 'renderer';
 }
 
 // The words of a simple command after `env` and its own assignments and options: `env X=1 node
@@ -1108,6 +1111,7 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
             const by = (own === 'renderer' && /^a truncating redirect/.test(e.form)) || (fed === 'renderer' && e.form === 'tee without -a' && basename(e.argv[0]) === 'tee') ? 'renderer' : 'other';
             const form = by === 'renderer' ? `render-report.mjs, ${e.form}`
               : own === 'same-name' || fed === 'same-name' ? `${e.form}, from a script named render-report.mjs that is not at production-audit/scripts/`
+                : own === 'verify' || fed === 'verify' ? `${e.form}, from render-report.mjs --verify, which prints no report`
                 : own === 'renderer' || fed === 'renderer' ? `${e.form}, which is not the renderer's output written whole` : e.form;
             reportWrites.push({ ...at, by, form: form.replace(/the ledger/g, 'report.md'), text: e.text });
           }
