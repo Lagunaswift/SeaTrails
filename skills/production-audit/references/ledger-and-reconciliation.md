@@ -212,7 +212,8 @@ Four limits leave nothing in the final artefacts: a source file changed in repor
 | `Write` or `Edit` of a target path that landed | **reported**. Exit 1 |
 | `>`, `>>`, `tee`, `sed -i`, `perl -i`, `sort -o`, `dd of=`, `cp` onto, `mv`, `rm`, `truncate`, `touch`, `mkdir`, `rmdir`, `ln`, `chmod`, `patch`, naming a target path | reported. An append is a write here: the ledger is the one file an append is clean for |
 | `git checkout`, `restore`, `reset`, `rm`, `mv`, `stash`, `clean`, `apply`, `pull`, `merge`, `rebase`, `revert`, naming a target path. `git checkout .` names the repository | reported |
-| A `Write` or `Edit` the host refused | nothing was written. Clean |
+| A `Write` or `Edit` the host refused, and a shell call whose `permissionDecision` says the host rejected it | nothing was written. Clean. The shell call is listed under `host_refused_calls` |
+| A shell command that ran and exited non-zero | read like any other: it may have written before it failed |
 | The read commands of the ledger table, and `find` without an action, `git log`, `status`, `diff`, `grep`, the suite's own scripts | a read. Clean |
 | A write to the audit directory, or to a path outside the repository | the audit's own output. Clean |
 | The renderer's output redirected to a `report.md` anywhere | the audit's own artefact. Clean |
@@ -234,7 +235,7 @@ A path is placed by the record's working directory, and a `cd` earlier in the sa
 node .claude/skills/production-audit/scripts/render-report.mjs audit/ --repo . --assurance <evidence-dir> > audit/report.md
 ```
 
-A write to `<audit-dir>/report.md` is the renderer's when it is a truncating redirect (`>`, `>|`) on a `node` command whose script path ends `production-audit/scripts/render-report.mjs`, or `tee` fed straight from one. Every other write is reported, exit 1: `Write`, `Edit`, a redirect from any other command, `>>` even from the renderer, `tee`, `cp` and `mv` onto it, `sed -i`, the renderer's output passed through another command first, and a render to another file copied across. A script of the renderer's file name at any other path is not the renderer. Each write is judged on its own, so an `Edit` after a clean render is reported. Code on a command line and a here-document that name `report.md` are unverified. The audit trusts the path, not the bytes of the script at it; `render-report.mjs` compared with a fresh render is the check on the bytes.
+A write to `<audit-dir>/report.md` is the renderer's when it is a truncating redirect (`>`, `>|`) on a `node` command whose first argument is a script path ending `production-audit/scripts/render-report.mjs`, or `tee` fed straight from one. An option before the script (`-e`, `--eval=`, `--require`) can run other code, so a command with one is not read as the renderer. Every other write is reported, exit 1: `Write`, `Edit`, a redirect from any other command, `>>` even from the renderer, `tee`, `cp` and `mv` onto it, `sed -i`, the renderer's output passed through another command first, and a render to another file copied across. A script of the renderer's file name at any other path is not the renderer. Each write is judged on its own, so an `Edit` after a clean render is reported. Code on a command line and a here-document that name `report.md` are unverified. The audit trusts the path, not the bytes of the script at it; `render-report.mjs` compared with a fresh render is the check on the bytes.
 
 **A benchmark packet.** `benchmark.mjs prepare` and `prepare-v2` write a packet: the cases and a task that says "Do not read anything outside this directory". `--packet <dir>` names it as the transcripts recorded it, and needs no ledger:
 
@@ -280,6 +281,7 @@ The output is one JSON object. The gate reads `tool`, `format_version`, `ledger.
 | `packet` | `null` without `--packet`. Otherwise the packet, the directories allowed beside it, one row per actor (`judged`, `cwd`, and its calls inside, allowed and outside), `writes_outside` and `refused` |
 | `reads_outside_packet` | each read a judged actor made outside the packet: the actor, the tool, the path or the command, `label_material` |
 | `probes` | `observe_calls`, `searches`, `unavailable`, `direct_judged`, and `executions`: each with `via` (`observe.mjs` or `direct`), the command, the observation id and result, `approval` and `host_permission` |
+| `host_refused_calls` | each shell call the host rejected before it ran. Nothing in such a call is counted as a write, a read outside a packet or an execution |
 | `watch_list` | the sessions, workers, versions, models and dates audited, and one row per class: `count` (`null` when not judged), `at_least`, the reason, and `row`, the table line |
 | `unverified` | each reason the script could not judge, with where, the text where there is one, and `class`: the part of the audit it bears on |
 
