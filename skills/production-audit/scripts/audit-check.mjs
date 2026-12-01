@@ -924,8 +924,11 @@ function checkTranscriptAudit(path, ledgerPath) {
   let a = null;
   try { a = JSON.parse(readFileSync(path, 'utf8')); } catch { /* refused below */ }
   const lists = ['lost', 'non_append_writes', 'unverified'];
+  // Present only when the audit was run with --repo; an output without them judged no read.
+  const readLists = ['overclaimed', 'skills_not_received'];
   if (!a || typeof a !== 'object' || Array.isArray(a) || a.tool !== 'audit-transcript' || a.format_version !== 1
-    || lists.some((k) => !Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object'))) {
+    || lists.some((k) => !Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object'))
+    || readLists.some((k) => a[k] !== undefined && (!Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object')))) {
     fail(`transcript audit: ${path} is not an audit-transcript.mjs output of format_version 1`);
     return { verdict: 'unreadable' };
   }
@@ -935,9 +938,14 @@ function checkTranscriptAudit(path, ledgerPath) {
   for (const l of a.lost) fail(`transcript audit: finding ${l.id} returned by worker ${l.worker} is not in the ledger — a lost finding. As returned: ${l.text}`);
   for (const w of a.non_append_writes) fail(`transcript audit: the ledger was written by something that is not an append (${w.form}, by ${w.actor}): ${w.text}`);
   for (const u of a.unverified) fail(`transcript audit: could not judge — ${u.reason}${u.where ? ` [${u.where}]` : ''}; unverified is not clean`);
-  if (a.verdict !== 'clean' && !(a.lost.length || a.non_append_writes.length || a.unverified.length)) fail(`transcript audit: verdict is "${a.verdict}", not "clean", and no lost finding, ledger write or unverified reason is listed; read the output and run audit-transcript.mjs again`);
+  const overclaimed = a.overclaimed || [], unreceived = a.skills_not_received || [];
+  for (const o of overclaimed) fail(`transcript audit: worker ${o.worker} lists ${o.file} under files_examined and did not read it whole (${o.reason}); a file read in part is not examined`);
+  for (const k of unreceived) fail(`transcript audit: lens ${k.lens} ran in ${k.actor === 'main' ? 'the session' : `worker ${k.actor}`}, which never received its SKILL.md (${k.reason})`);
+  transcriptReads = a.coverage ?? null;
+  if (a.verdict !== 'clean' && !(a.lost.length || a.non_append_writes.length || a.unverified.length || overclaimed.length || unreceived.length)) fail(`transcript audit: verdict is "${a.verdict}", not "clean", and no lost finding, ledger write or unverified reason is listed; read the output and run audit-transcript.mjs again`);
   for (const x of Array.isArray(a.altered) ? a.altered : []) warn(`transcript audit: ${x.id} reached the ledger as ${x.ledger_id} with changed fields (${[].concat(x.differs || []).join(', ')}); the append is meant to be line for line`);
-  return { verdict: a.verdict, lost: a.lost.length, non_append_writes: a.non_append_writes.length, unverified: a.unverified.length };
+  return { verdict: a.verdict, lost: a.lost.length, non_append_writes: a.non_append_writes.length, unverified: a.unverified.length,
+    reads_judged: Boolean(a.coverage), overclaimed: overclaimed.length, skills_not_received: unreceived.length };
 }
 
 // ---- run --------------------------------------------------------------------
@@ -950,6 +958,8 @@ catch (e) {
   process.exit(2);
 }
 
+// The reads the transcript audit derived: undefined when no output was read, null when it judged none.
+let transcriptReads;
 let ledger = [], report = null, assurance = null, transcriptAudit = null;
 try {
 ledger = readLedger(args.ledger);
@@ -980,7 +990,7 @@ checkProse(report);
 transcriptAudit = checkTranscriptAudit(args['transcript-audit'], args.ledger);
 if (args.assurance || report?.assurance_version != null) {
   try {
-    assurance = checkAssurance(report, ledger, args.repo, args.assurance);
+    assurance = checkAssurance(report, ledger, args.repo, args.assurance, transcriptReads);
     const observed = checkObservations(report, ledger, args.repo, args.assurance);
     if (observed) {
       assurance = { ...assurance, observations: observed.observations };

@@ -25,7 +25,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { build, write, drift, FIXTURES, FINDINGS, LEDGER_PATH, CWD, line, lensReply, lensWorker, appendCommand, reportFor } from './fixtures/transcript/build.mjs';
+import { build, write, drift, FIXTURES, FINDINGS, LEDGER_PATH, CWD, line, lensReply, lensWorker, appendCommand, reportFor,
+  REPO, SKILL_FILE, CREATE, DATES, CAPTURE, SOURCES, SKILL_PROMPT, LENS_PROMPT, WORKER_IDS, EMPTY_FILE_RESULT, TOO_LARGE_RESULT, readOf, readingWorker, twoWorkers, numbered } from './fixtures/transcript/build.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const TOOL = join(here, 'audit-transcript.mjs');
@@ -357,6 +358,219 @@ try {
     ok('no arguments, a missing value, a missing half and an unknown option are refused with exit 2');
   }
 
+  // ---- what each actor was handed: whole reads, per actor ------------------------------
+  // The repository is the fixture's repo/ directory; the transcripts recorded it as CWD.
+  const withRepo = (dir, ...extra) => audit(dir, '--repo', join(dir, 'repo'), ...extra);
+  const repoFixture = (name) => withRepo(join(FIX, name));
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const COVER = { lens: 'code-quality', files_examined: [CREATE, DATES, CAPTURE], files_searched: ['src/**/*.js'], areas: { bookings: '✓', payments: '✓' }, evidence_modes: ['source'], blocked: [], notes: 'Three findings.' };
+  // One lens worker with the given reads; `over` changes the worker, `spec` the audit around it.
+  const reading = (steps, over = {}, spec = {}) => withRepo(variant({ repo: REPO, steps: [{ spawn: readingWorker({ steps, ...over }) }, { bash: appendCommand(FINDINGS) }], ...spec }));
+  const SKILL_READ = readOf(SKILL_FILE);
+  {
+    const [first, second] = WORKER_IDS;
+    const partial = repoFixture('partial-read');
+    expect(partial, 1, 'violations');
+    assert.equal(partial.out.overclaimed.length, 1, partial.text);
+    assert.deepEqual({ ...partial.out.overclaimed[0], reason: undefined }, { worker: first, agent_type: 'seatrial-lens', session: partial.out.overclaimed[0].session, file: CAPTURE, status: 'partial', lines_read: 10, lines_total: 41, reason: undefined });
+    assert.deepEqual(partial.out.lost, []); assert.deepEqual(partial.out.unverified, []);
+    const actor = partial.out.coverage.actors.find((a) => a.actor === first);
+    assert.deepEqual(actor.files_examined, [SKILL_FILE, CREATE, DATES].sort());
+    assert.deepEqual(actor.files_partial, [{ file: CAPTURE, lines_read: 10, lines_total: 41 }]);
+    ok('a worker read ten lines of a file and lists it as examined: reported, and the file is not among those it read whole');
+    const human = node(TOOL, '--transcripts', join(FIX, 'partial-read', 'transcripts'), '--audit-dir', join(FIX, 'partial-read', 'audit'), '--repo', join(FIX, 'partial-read', 'repo'));
+    assert.equal(human.status, 1, human.stdout); assert.ok(human.stdout.includes(CAPTURE) && human.stdout.includes('10 of 41'), human.stdout);
+    ok('the plain output names the file and the lines read against the lines it has');
+    const unjudged = fixture('partial-read');
+    expect(unjudged, 0, 'clean'); assert.equal(unjudged.out.coverage, null); assert.deepEqual(unjudged.out.overclaimed, []);
+    const plain = node(TOOL, '--transcripts', join(FIX, 'partial-read', 'transcripts'), '--audit-dir', join(FIX, 'partial-read', 'audit'));
+    assert.match(plain.stdout, /reads: +not judged/);
+    ok('without --repo no read is judged, and the output says so in place of calling the reads clean');
+
+    const whole = repoFixture('whole-reads');
+    expect(whole, 0, 'clean');
+    assert.deepEqual(whole.out.coverage.actors.find((a) => a.actor === first).files_examined, [SKILL_FILE, CAPTURE, CREATE, DATES].sort());
+    const read = whole.out.coverage.reads.find((r) => r.actor === first && r.file === CAPTURE);
+    assert.equal(read.status, 'whole'); assert.equal(read.calls, 2); assert.equal(read.sha256, sha(REPO[CAPTURE]));
+    assert.deepEqual(whole.out.overclaimed, []);
+    ok('the same file read in two ranges that together cover it is read whole, and carries the file\'s SHA-256');
+    expect(reading([SKILL_READ, ...SOURCES]), 0, 'clean');
+    ok('a read with no offset and no limit that returned every line is whole');
+    const gap = reading([SKILL_READ, readOf(CREATE), readOf(DATES), readOf(CAPTURE, { offset: 1, limit: 10 }), readOf(CAPTURE, { offset: 20, limit: 2000 })]);
+    expect(gap, 1, 'violations'); assert.equal(gap.out.overclaimed[0].lines_read, 32);
+    ok('two ranges that leave a gap between them are a partial read');
+    const lastLine = reading([SKILL_READ, readOf(CREATE), readOf(DATES), readOf(CAPTURE, { offset: 1, limit: 40 })]);
+    expect(lastLine, 1, 'violations'); assert.equal(lastLine.out.overclaimed[0].lines_read, 40);
+    ok('a read that stops one piece short of the end of the file is partial');
+    const shifted = reading([SKILL_READ, readOf(CREATE), readOf(DATES), readOf(CAPTURE, { offset: 0, limit: 2000 })]);
+    expect(shifted, 2, 'unverified'); assert.match(reasons(shifted), /not the file now on disk/); assert.deepEqual(shifted.out.overclaimed, []);
+    assert.ok(!shifted.out.coverage.actors.find((a) => a.actor === first).files_examined.includes(CAPTURE));
+    ok('a read numbered from 0, as the host numbers one given offset 0, matches no line of the file: not counted, unverified');
+    const changedDir = variant({ repo: REPO, steps: [{ spawn: readingWorker() }, { bash: appendCommand(FINDINGS) }] });
+    writeFileSync(join(changedDir, 'repo', CAPTURE), REPO[CAPTURE].replace('step3 ', 'stepThree '));
+    const changed = withRepo(changedDir);
+    expect(changed, 2, 'unverified'); assert.match(reasons(changed), /not the file now on disk/);
+    assert.equal(changed.out.coverage.reads.find((r) => r.actor === first && r.file === CAPTURE).status, 'differs');
+    ok('a file that changed after it was read cannot be judged: not counted, and unverified when a worker lists it');
+    const shrunkDir = variant({ repo: REPO, steps: [{ spawn: readingWorker() }, { bash: appendCommand(FINDINGS) }] });
+    writeFileSync(join(shrunkDir, 'repo', CAPTURE), REPO[CAPTURE].split('\n').slice(0, 20).join('\n')); // every line left is a line that was read
+    const shrunk = withRepo(shrunkDir);
+    expect(shrunk, 2, 'unverified'); assert.equal(shrunk.out.coverage.reads.find((r) => r.actor === first && r.file === CAPTURE).status, 'differs');
+    ok('a file that lost its last lines after the read was read as another file: lines past its end do not make a whole read');
+    const later = REPO[CAPTURE].replace('step3 ', 'stepThree ');
+    const twice = withRepo(variant({ repo: { ...REPO, [CAPTURE]: later }, steps: [{ spawn: readingWorker({ steps: [SKILL_READ, ...SOURCES, { read: `${CWD}/${CAPTURE}`, text: later }] }) }, { bash: appendCommand(FINDINGS) }] }));
+    expect(twice, 0, 'clean'); assert.equal(twice.out.coverage.reads.find((r) => r.actor === first && r.file === CAPTURE).status, 'whole');
+    ok('a file read before it changed and read whole again after is whole by the later read');
+    const unclaimed = reading([SKILL_READ, readOf(CREATE), readOf(DATES), readOf(CAPTURE, { limit: 3 })], { reply: lensReply(FINDINGS, { ...COVER, files_examined: [CREATE, DATES] }) });
+    expect(unclaimed, 0, 'clean'); assert.deepEqual(unclaimed.out.coverage.actors.find((a) => a.actor === first).files_partial.map((f) => f.file), [CAPTURE]);
+    ok('a partial read of a file the worker does not list as examined is listed and is no violation');
+
+    const refused = reading([SKILL_READ, readOf(CREATE), readOf(DATES), { read: `${CWD}/${CAPTURE}`, refused: TOO_LARGE_RESULT }]);
+    expect(refused, 1, 'violations'); assert.equal(refused.out.overclaimed[0].status, 'not read'); assert.match(refused.out.overclaimed[0].reason, /refused/);
+    ok('a read the host refused for size handed over nothing: a file listed on the strength of it is reported');
+    const never = reading([SKILL_READ, readOf(CREATE), readOf(DATES)]);
+    expect(never, 1, 'violations'); assert.equal(never.out.overclaimed[0].status, 'not read'); assert.match(never.out.overclaimed[0].reason, /no Read/);
+    ok('a file listed as examined that the worker never read is reported');
+    const searched = reading([SKILL_READ, readOf(CREATE), readOf(DATES), { tool: 'Grep', input: { pattern: 'step', path: `${CWD}/${CAPTURE}`, output_mode: 'content' }, output: numbered(REPO[CAPTURE]) }]);
+    expect(searched, 1, 'violations'); assert.equal(searched.out.overclaimed[0].status, 'not read');
+    ok('a Grep over a file is not a read of it, whatever it printed');
+    const note = reading([SKILL_READ, readOf(CREATE), readOf(DATES), { read: `${CWD}/${CAPTURE}`, result: `${numbered(REPO[CAPTURE])}\n\n[This file has NUL bytes in its first 8 KB: binary data.]` }]);
+    expect(note, 2, 'unverified'); assert.match(reasons(note), /not numbered lines/);
+    ok('a result that is not numbered lines throughout is not counted and cannot be judged');
+    const emptyRepo = { ...REPO, 'src/empty.js': '' };
+    const cover = (files) => ({ reply: lensReply(FINDINGS, { ...COVER, files_examined: files }) });
+    const empty = withRepo(variant({ repo: emptyRepo, steps: [{ spawn: readingWorker({ steps: [SKILL_READ, ...SOURCES, { read: `${CWD}/src/empty.js`, result: EMPTY_FILE_RESULT }], ...cover([CREATE, DATES, CAPTURE, 'src/empty.js']) }) }, { bash: appendCommand(FINDINGS) }] }));
+    expect(empty, 0, 'clean');
+    ok('the sentence the host returns for a file of no bytes is a whole read of an empty file');
+    const crlfRepo = { ...REPO, 'src/legacy.js': 'const a = 1;\r\nconst b = 2;\r\n' };
+    const crlf = withRepo(variant({ repo: crlfRepo, steps: [{ spawn: readingWorker({ steps: [SKILL_READ, ...SOURCES, readOf('src/legacy.js', {}, crlfRepo)], ...cover([CREATE, DATES, CAPTURE, 'src/legacy.js']) }) }, { bash: appendCommand(FINDINGS) }] }));
+    expect(crlf, 0, 'clean');
+    ok('a CRLF file, which the host returns without its carriage returns, is read whole when every line arrived');
+    const notEmpty = reading([SKILL_READ, readOf(CREATE), readOf(DATES), { read: `${CWD}/${CAPTURE}`, result: EMPTY_FILE_RESULT }]);
+    expect(notEmpty, 2, 'unverified');
+    ok('the same sentence for a file that has bytes on disk is not a whole read');
+    const outside = reading([SKILL_READ, ...SOURCES], cover([CREATE, DATES, CAPTURE, 'src/payments/']));
+    expect(outside, 2, 'unverified'); assert.match(reasons(outside), /not a file of the repository/);
+    ok('an entry under files_examined that is not a file of the repository cannot be judged');
+    const absolute = reading([SKILL_READ, ...SOURCES], cover([`${CWD}/${CREATE}`, `./${DATES}`, CAPTURE]));
+    expect(absolute, 0, 'clean');
+    ok('a listed path written as the transcripts recorded it, or with a leading ./, names the same file');
+    const sessionRead = withRepo(variant({ repo: REPO, steps: [readOf(CAPTURE), { spawn: readingWorker({ steps: [SKILL_READ, readOf(CREATE), readOf(DATES), readOf(CAPTURE, { limit: 10 })] }) }, { bash: appendCommand(FINDINGS) }] }));
+    expect(sessionRead, 1, 'violations'); assert.equal(sessionRead.out.overclaimed[0].worker, sessionRead.out.workers[0].agent_id);
+    assert.ok(sessionRead.out.coverage.actors.find((a) => a.actor === 'main').files_examined.includes(CAPTURE));
+    ok('a whole read by the session does not make a worker\'s partial read whole: reads are counted per actor');
+    const hosted = withRepo(variant({ shape: 'hosted', repo: REPO, steps: [{ spawn: readingWorker({ steps: [SKILL_READ, readOf(CREATE), readOf(DATES), readOf(CAPTURE, { limit: 10 })] }) }, { bash: appendCommand(FINDINGS) }] }));
+    expect(hosted, 1, 'violations'); assert.equal(hosted.out.overclaimed[0].lines_read, 10);
+    ok('the hosted shape is judged the same way');
+    const noFile = withRepo(variant({ repo: REPO, steps: [{ spawn: readingWorker({ noFile: true, noMeta: true }) }, { bash: appendCommand(FINDINGS) }] }));
+    expect(noFile, 2, 'unverified'); assert.match(reasons(noFile), /lists files under files_examined and has no transcript/);
+    ok('a worker whose own file is gone lists files the audit cannot check: unverified');
+    const elsewhere = audit(join(FIX, 'whole-reads'), '--repo', join(FIX, 'whole-reads', 'repo'), '--recorded-root', '/somewhere/else');
+    expect(elsewhere, 1, 'violations'); assert.equal(elsewhere.out.overclaimed.length, 3);
+    expect(audit(join(FIX, 'whole-reads'), '--repo', join(FIX, 'whole-reads', 'repo'), '--recorded-root', CWD), 0, 'clean');
+    ok('--recorded-root names the repository as the transcripts recorded it; reads under another root are not reads of this repository');
+
+    // ---- two workers are two actors, whatever either says --------------------------------
+    const two = repoFixture('two-workers');
+    expect(two, 0, 'clean');
+    assert.deepEqual(two.out.coverage.actors.map((a) => a.actor), ['main', first, second]);
+    assert.deepEqual(two.out.transcripts.filter((t) => t.kind === 'worker').map((t) => t.agent_id), [first, second]);
+    assert.deepEqual(two.out.coverage.actors[1].files_examined, [SKILL_FILE, CREATE, DATES].sort());
+    assert.deepEqual(two.out.coverage.actors[2].files_examined, [SKILL_FILE, CAPTURE].sort());
+    assert.ok(readFileSync(join(FIX, 'two-workers', 'transcripts', two.out.coverage.actors[2].session, 'subagents', `agent-${second}.jsonl`), 'utf8').includes(`I am agent ${first}`));
+    assert.ok(!two.out.coverage.reads.some((r) => r.actor === first && r.file === CAPTURE));
+    ok('two workers of one session are two actors, named by the host\'s files; the second claiming to be the first changes no attribution');
+    const swapped = withRepo(variant(twoWorkers({ first: [CAPTURE], second: [CREATE, DATES] })));
+    expect(swapped, 1, 'violations');
+    assert.deepEqual(swapped.out.overclaimed.map((o) => [o.worker, o.file, o.status]), [[first, CAPTURE, 'not read'], [second, CREATE, 'not read'], [second, DATES, 'not read']]);
+    ok('each worker listing the files the other read is reported: one worker\'s reads are not another\'s');
+    const forgedDir = variant(twoWorkers());
+    const subs = join(forgedDir, 'transcripts', readdirSync(join(forgedDir, 'transcripts')).find((n) => !n.endsWith('.jsonl')), 'subagents');
+    writeFileSync(join(subs, `agent-${second}.jsonl`), readFileSync(join(subs, `agent-${second}.jsonl`), 'utf8').replaceAll(`"agentId":"${second}"`, `"agentId":"${first}"`));
+    const forged = withRepo(forgedDir);
+    expect(forged, 2, 'unverified'); assert.match(reasons(forged), /another agent id/);
+    assert.deepEqual(forged.out.coverage.actors.map((a) => a.actor), ['main', first, second]);
+    ok('a worker file whose records carry another agent id than its name is unverified, and still attributed by its name');
+  }
+
+  // ---- a lens whose worker never received its SKILL.md -----------------------------------
+  {
+    const [first] = WORKER_IDS;
+    const unread = repoFixture('skill-not-read');
+    expect(unread, 1, 'violations');
+    assert.equal(unread.out.skills_not_received.length, 1, unread.text);
+    assert.deepEqual([unread.out.skills_not_received[0].lens, unread.out.skills_not_received[0].actor, unread.out.skills_not_received[0].agent_type], ['code-quality', first, 'seatrial-lens']);
+    assert.match(unread.out.skills_not_received[0].reason, /names the path/);
+    assert.deepEqual(unread.out.overclaimed, []); assert.deepEqual(unread.out.lost, []);
+    ok('a lens whose worker read every source file and never its SKILL.md is reported; a prompt that names the path is not receipt');
+    const human = node(TOOL, '--transcripts', join(FIX, 'skill-not-read', 'transcripts'), '--audit-dir', join(FIX, 'skill-not-read', 'audit'), '--repo', join(FIX, 'skill-not-read', 'repo'));
+    assert.equal(human.status, 1, human.stdout); assert.ok(human.stdout.includes('code-quality') && human.stdout.includes('SKILL.md'), human.stdout);
+    ok('the plain output names the lens and its SKILL.md');
+    const byRead = repoFixture('whole-reads');
+    assert.deepEqual(byRead.out.coverage.skills.map((s) => [s.lens, s.actor, s.received, s.route]), [['code-quality', first, true, 'read']]);
+    ok('the nearest clean case: the worker read the SKILL.md whole');
+    const byPrompt = repoFixture('skill-in-prompt');
+    expect(byPrompt, 0, 'clean');
+    assert.deepEqual(byPrompt.out.coverage.skills.map((s) => [s.lens, s.received, s.route]), [['code-quality', true, 'prompt']]);
+    ok('the nearest clean case by the other route: the spawn prompt holds the skill\'s text');
+
+    const part = reading([readOf(SKILL_FILE, { limit: 5 }), ...SOURCES]);
+    expect(part, 1, 'violations'); assert.match(part.out.skills_not_received[0].reason, /5 of 14/);
+    ok('a SKILL.md read in part is not received');
+    const otherLens = { ...REPO, '.claude/skills/code-audit/SKILL.md': '# code-audit (a stand-in)\n\nAnother invented skill.\n' };
+    const wrong = withRepo(variant({ repo: otherLens, steps: [{ spawn: readingWorker({ steps: [readOf('.claude/skills/code-audit/SKILL.md', {}, otherLens), ...SOURCES] }) }, { bash: appendCommand(FINDINGS) }] }));
+    expect(wrong, 1, 'violations'); assert.equal(wrong.out.skills_not_received[0].lens, 'code-quality');
+    ok('reading another lens\'s SKILL.md is not receipt of this one');
+    const cutPrompt = reading(SOURCES, { prompt: `${LENS_PROMPT}\n\n${REPO[SKILL_FILE].slice(0, 200)}` });
+    expect(cutPrompt, 1, 'violations');
+    ok('a prompt that holds part of the skill\'s text is not receipt');
+    const home = reading([{ read: '/home/operator/.claude/skills/code-quality/SKILL.md', text: REPO[SKILL_FILE] }, ...SOURCES]);
+    expect(home, 0, 'clean'); assert.equal(home.out.coverage.skills[0].route, 'read');
+    ok('the skill read from another directory, with the bytes of the lens\'s SKILL.md, is received: the text decides, not the path');
+    const stale = reading([{ read: `${CWD}/${SKILL_FILE}`, text: REPO[SKILL_FILE].replace('Loops', 'Recursion') }, ...SOURCES]);
+    expect(stale, 2, 'unverified'); assert.match(reasons(stale), /SKILL\.md now on disk/); assert.deepEqual(stale.out.skills_not_received, []);
+    ok('a SKILL.md that differs from the one now on disk cannot be judged');
+
+    const bare = { ...COVER }; delete bare.lens;
+    const untold = reading([SKILL_READ, ...SOURCES], { prompt: LENS_PROMPT, reply: lensReply([], bare) }, { ledger: [], report: reportFor([]) });
+    expect(untold, 2, 'unverified'); assert.match(reasons(untold), /which lens/);
+    ok('a lens worker whose reply and prompt name no lens is unverified, not clean');
+    const toldByPrompt = reading(SOURCES, { reply: lensReply([], bare) }, { ledger: [], report: reportFor([]) });
+    expect(toldByPrompt, 1, 'violations'); assert.equal(toldByPrompt.out.skills_not_received[0].lens, 'code-quality');
+    expect(reading([SKILL_READ, ...SOURCES], { reply: lensReply([], bare) }, { ledger: [], report: reportFor([]) }), 0, 'clean');
+    ok('a worker that returned no finding is tied to its lens by the SKILL.md path in its prompt');
+    const noRecord = reading([SKILL_READ, ...SOURCES], { reply: `\`\`\`jsonl\n${FINDINGS.map(line).join('\n')}\n\`\`\`\n` });
+    expect(noRecord, 2, 'unverified'); assert.match(reasons(noRecord), /no coverage record/);
+    ok('a lens reply with no coverage record leaves the files it examined unchecked: unverified');
+    const passing = reading(SOURCES, { type: 'general-purpose', reply: 'I did not need the skill at .claude/skills/code-quality/SKILL.md for this.' }, { ledger: [], report: reportFor([]) });
+    expect(passing, 2, 'unverified'); assert.deepEqual(passing.out.skills_not_received, []); assert.deepEqual(passing.out.coverage.skills, []);
+    ok('a worker of another type is not tied to a lens by a path in its prompt');
+    const general = reading(SOURCES, { type: 'general-purpose' });
+    expect(general, 1, 'violations'); assert.equal(general.out.skills_not_received[0].agent_type, 'general-purpose');
+    ok('a worker of another type that returned a lens\'s findings needed that lens\'s skill too');
+    const verdicts = '```json\n[]\n```\n';
+    expect(withRepo(variant({ repo: REPO, steps: [{ spawn: readingWorker() }, { bash: appendCommand(FINDINGS) }, { spawn: { type: 'seatrial-verifier', description: 'Verify', prompt: 'Verify these findings.', steps: [readOf(CAPTURE)], reply: verdicts } }] })), 0, 'clean');
+    ok('a verifier worker runs no lens and needs no skill');
+
+    const noSkill = { ...REPO }; delete noSkill[SKILL_FILE];
+    const missingDir = variant({ repo: noSkill, steps: [{ spawn: readingWorker({ steps: SOURCES }) }, { bash: appendCommand(FINDINGS) }] });
+    const missing = withRepo(missingDir);
+    expect(missing, 2, 'unverified'); assert.match(reasons(missing), /SKILL\.md is not at/);
+    const skillsDir = join(root, 'skills-elsewhere'); mkdirSync(join(skillsDir, 'code-quality'), { recursive: true }); writeFileSync(join(skillsDir, 'code-quality', 'SKILL.md'), REPO[SKILL_FILE]);
+    const located = withRepo(missingDir, '--skills', skillsDir);
+    expect(located, 1, 'violations'); assert.equal(located.out.skills_not_received.length, 1);
+    ok('with no SKILL.md where the lens\'s skill should be, the audit cannot judge; --skills names another directory');
+
+    const inSession = (steps) => withRepo(variant({ repo: REPO, steps: [...steps, { bash: appendCommand(FINDINGS) }] }));
+    const alone = inSession(SOURCES);
+    expect(alone, 1, 'violations'); assert.deepEqual([alone.out.skills_not_received[0].lens, alone.out.skills_not_received[0].actor], ['code-quality', 'main']);
+    expect(inSession([SKILL_READ, ...SOURCES]), 0, 'clean');
+    const beside = inSession([...SOURCES, { spawn: { type: 'seatrial-verifier', description: 'Verify', prompt: 'Verify these findings.', steps: [readOf(CAPTURE)], reply: verdicts } }]);
+    expect(beside, 1, 'violations'); assert.equal(beside.out.skills_not_received[0].actor, 'main');
+    ok('a verifier beside it is no worker whose lens could not be told: the session is still the one reported');
+    ok('a lens in the ledger that no worker returned was run by the session, which must have read the skill itself');
+  }
+
   // ---- the output, and what the script touches ------------------------------------------
   {
     const dir = variant(after());
@@ -410,6 +624,19 @@ try {
     const moved = node(GATE, join(FIX, 'renumbered', 'audit'), '--transcript-audit', stale);
     assert.equal(moved.status, 1, moved.stdout); assert.match(moved.stdout, /different ledger/);
     ok('the gate fails on an output computed for another ledger');
+    const gateRepo = (name) => {
+      const out = join(root, `gate-repo-${name}.json`);
+      node(TOOL, '--transcripts', join(FIX, name, 'transcripts'), '--audit-dir', join(FIX, name, 'audit'), '--repo', join(FIX, name, 'repo'), '--out', out);
+      return node(GATE, join(FIX, name, 'audit'), '--transcript-audit', out);
+    };
+    const claimed = gateRepo('partial-read');
+    assert.equal(claimed.status, 1, claimed.stdout); assert.ok(claimed.stdout.includes('files_examined') && claimed.stdout.includes('10 of 41'), claimed.stdout);
+    ok('the gate fails on a file listed as examined that was read in part');
+    const skill = gateRepo('skill-not-read');
+    assert.equal(skill.status, 1, skill.stdout); assert.match(skill.stdout, /never received its SKILL\.md/);
+    ok('the gate fails on a lens whose worker never received its SKILL.md');
+    assert.equal(gateRepo('whole-reads').status, 0); assert.equal(gateRepo('skill-in-prompt').status, 0); assert.equal(gateRepo('two-workers').status, 0);
+    ok('the gate passes the three clean fixtures with their reads judged');
   }
   console.log(`${count} transcript-audit checks passed`);
 } finally { rmSync(root, { recursive: true, force: true }); }

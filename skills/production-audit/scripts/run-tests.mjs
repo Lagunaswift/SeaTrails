@@ -1526,6 +1526,44 @@ cases.push(
   },
 );
 
+// ---- the transcript audit's reads and skill receipts, handed to the gate --------
+// Run with --repo, audit-transcript.mjs also lists each file a worker counts as
+// examined and did not read whole, and each lens whose skill never reached the
+// actor that ran it. Its own verdict fails the gate through the rule above. The
+// attack these cases hold is an output whose verdict was edited to "clean" with
+// the entry left in: each list is a refusal of its own, as `lost` is.
+const READS = { repo: '/work/app', skills_dir: '/work/app/.claude/skills', recorded_roots: ['/work/app'],
+  actors: [{ actor: 'a01', agent_type: 'seatrial-lens', session: 's1', has_transcript: true, lenses: ['code-audit'], files_examined: ['src/app.js'], files_partial: [], files_unjudged: [] }],
+  reads: [{ actor: 'a01', session: 's1', file: 'src/app.js', status: 'whole', sha256: 'a'.repeat(64), lines_read: 12, lines_total: 12, calls: 1 }],
+  skills: [{ lens: 'code-audit', actor: 'a01', agent_type: 'seatrial-lens', session: 's1', received: true, route: 'read', reason: null }] };
+cases.push(
+  {
+    name: 'read in part, counted as examined: the transcript audit lists a file a worker read ten lines of, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'worker a01 lists src/app.js under files_examined and did not read it whole (its Read calls returned 10 of 41 lines)',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, skills_not_received: [],
+      overclaimed: [{ worker: 'a01', agent_type: 'seatrial-lens', session: 's1', file: 'src/app.js', status: 'partial', lines_read: 10, lines_total: 41, reason: 'its Read calls returned 10 of 41 lines' }] })),
+  },
+  {
+    name: 'lens run without its skill: the transcript audit lists a lens whose worker never received its SKILL.md, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'lens code-audit ran in worker a01, which never received its SKILL.md (it made no Read of the file and its prompt does not hold the text)',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, overclaimed: [],
+      skills_not_received: [{ lens: 'code-audit', actor: 'a01', agent_type: 'seatrial-lens', session: 's1', reason: 'it made no Read of the file and its prompt does not hold the text' }] })),
+  },
+  {
+    name: 'transcript audit: reads judged, every listed file read whole and every skill received PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, overclaimed: [], skills_not_received: [] })),
+  },
+  {
+    name: 'transcript audit: a reads list that is not a list (the lists cannot be read) FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, { coverage: READS, overclaimed: 'none', skills_not_received: [] })),
+  },
+);
+
 // ---- run --------------------------------------------------------------------
 let passed = 0, failed = 0;
 for (const c of cases) {

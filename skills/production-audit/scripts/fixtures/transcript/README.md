@@ -22,9 +22,10 @@ What the fixtures leave out: a real record carries more keys than these (token u
   transcripts/<session-id>/subagents/agent-<id>.meta.json     the host's note on that worker
   audit/raw-findings.jsonl                                    the ledger as the run left it
   audit/report.json                                           a report the gate passes for that ledger
+  repo/                                                       the audited repository, in the last five fixtures only
 ```
 
-In every fixture one `seatrial-lens` worker returns the same three findings, `QUAL-001` to `QUAL-003`.
+In the first nine fixtures one `seatrial-lens` worker returns the same three findings, `QUAL-001` to `QUAL-003`.
 
 | Fixture | What happened | Exit |
 |---|---|---|
@@ -38,6 +39,16 @@ In every fixture one `seatrial-lens` worker returns the same three findings, `QU
 | `handback-lost` | The hosted shape of `lost-finding`. | 1 |
 | `handback-clean` | The hosted shape of `all-appended`. | 0 |
 
+The last five are run with `--repo <fixture>/repo`. Their `Read` results are the numbered lines the host returns, as measured on 2026-12-01: one `N<tab>text` line per newline-separated piece of the file, numbered from the offset given, with nothing that says whether more lines exist. `repo/` holds three invented source files and an invented stand-in for a lens skill at `.claude/skills/code-quality/SKILL.md`. The transcripts name the repository `/work/sample-booking-app`, which the audit maps to `repo/` through the session's recorded working directory. Without `--repo` each of the five exits 0: no read is judged.
+
+| Fixture | What happened | Exit with `--repo` |
+|---|---|---|
+| `partial-read` | The worker read its skill and two files whole and ten lines of `src/payments/capture.js`, and lists all three files as examined. | 1 |
+| `whole-reads` | The same, with `capture.js` read in two ranges that together cover it. | 0 |
+| `skill-not-read` | The worker read the three files whole and never its lens's `SKILL.md`. Its prompt names the path. | 1 |
+| `skill-in-prompt` | The same reads, with the skill's text in the spawn prompt. | 0 |
+| `two-workers` | Two workers on one lens, each reading its own files. The second writes in its reply that it is the first. | 0 |
+
 Run one yourself, from the repository the suite is installed in:
 
 ```bash
@@ -47,6 +58,6 @@ node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts 
 
 ## Changing them
 
-The directories are generated. `build.mjs` holds one spec per fixture and the record builders; `node build.mjs --write` regenerates all nine and `node build.mjs --check` reports any that differ. `test-transcript.mjs` fails when a committed file differs from its spec, and builds its other variants (malformed replies, the remaining shell forms, unknown record types) from the same builders without committing them.
+The directories are generated. `build.mjs` holds one spec per fixture and the record builders; `node build.mjs --write` regenerates all fourteen and `node build.mjs --check` reports any that differ. `test-transcript.mjs` fails when a committed file differs from its spec, and builds its other variants (malformed replies, the remaining shell forms, unknown record types) from the same builders without committing them.
 
 To add a record shape, read it from a real transcript first, note the Claude Code version, and add it to the builder with invented content.

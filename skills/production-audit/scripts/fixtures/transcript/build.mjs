@@ -82,6 +82,43 @@ export function reportFor(ledger) {
   };
 }
 
+// ---- what Read returns, and a repository to read ---------------------------------
+// As measured on 2026-12-01: one line of result per newline-separated piece of
+// the file, `N<tab>text`, numbered from the offset given (1 when none is). A file
+// that ends in a newline yields a last, empty, numbered piece. A carriage return
+// before a newline is dropped. Nothing in the result says whether more lines exist.
+export function numbered(text, offset, limit) {
+  const pieces = String(text).replace(/\r\n/g, '\n').split('\n');
+  const first = offset == null ? 1 : offset;
+  const from = Math.max(first, 1) - 1;
+  const shown = limit == null ? pieces.slice(from) : pieces.slice(from, from + limit);
+  return shown.map((piece, i) => `${first + i}\t${piece}`).join('\n');
+}
+// The sentence the host returns for a file of no bytes.
+export const EMPTY_FILE_RESULT = '<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>';
+// The refusal the host returns for a file over its size limit.
+export const TOO_LARGE_RESULT = 'File content (618.6KB) exceeds maximum allowed size (256KB). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file.';
+
+const source = (name, lines) => `${Array.from({ length: lines }, (_, i) => (i === 0 ? `// ${name}: invented source for the transcript fixtures` : `export const step${i} = (value) => value + ${i};`)).join('\n')}\n`;
+export const SKILL_FILE = '.claude/skills/code-quality/SKILL.md';
+export const CREATE = 'src/bookings/create.js';
+export const DATES = 'src/bookings/dates.js';
+export const CAPTURE = 'src/payments/capture.js';
+export const REPO = {
+  [SKILL_FILE]: ['# code-quality (a stand-in written for the transcript fixtures)', '', 'This file is invented. It stands where an installed lens skill would be.', '',
+    '## Passes', '', '1. Error handling: follow each catch block to what the caller is told.', '2. Duplication: look for one rule written in two modules.', '3. Loops: find the bound of every retry.', '',
+    '## What to produce', '', 'Findings with the prefix QUAL and the category code-quality.', ''].join('\n'),
+  [CREATE]: source('create.js', 12),
+  [DATES]: source('dates.js', 8),
+  [CAPTURE]: source('capture.js', 40),
+};
+// A Read of one file of the repository: whole, or the range given.
+export const readOf = (rel, range = {}, repo = REPO) => ({ read: `${CWD}/${rel}`, text: repo[rel], ...range });
+export const SKILL_PROMPT = `Read .claude/skills/code-quality/SKILL.md and its references before starting. ${LENS_PROMPT}`;
+export const SOURCES = [readOf(CREATE), readOf(DATES), readOf(CAPTURE)];
+// A lens worker that reads its skill, then the three files it lists as examined.
+export const readingWorker = (over = {}) => lensWorker({ prompt: SKILL_PROMPT, steps: [readOf(SKILL_FILE), ...SOURCES], ...over });
+
 // ---- the builder ---------------------------------------------------------------
 // spec: { shape: 'headless' | 'hosted', version, steps: [...], ledger: [records | raw line strings], report }
 // A step is one of
@@ -89,6 +126,9 @@ export function reportFor(ledger) {
 //                                             noFile, noMeta, noParentReply } (the last three drop one copy of the reply)
 //   { bash: command, stdout }               { write: path, content, result: 'created' | 'updated' | 'refused' | 'none' }
 //   { edit: path, old, new, refused }       { read: path }       { raw: record }       { tool: name, input }
+//   { read: path, text, offset, limit }     a Read whose result is the numbered lines the host returns for `text`
+//   { read: path, refused: message }        a Read the host refused        { read: path, result: text }  any other result
+// spec.repo is the audited repository: an object of relative path to file text, written under repo/.
 // Returns a Map of relative path to file text.
 export function build(spec) {
   const shape = spec.shape || 'headless';
@@ -150,7 +190,10 @@ export function build(spec) {
       return t.result(use, `The file ${step.edit} has been updated successfully.`);
     }
     if (step.read) {
-      const use = t.use('Read', { file_path: step.read });
+      const use = t.use('Read', { file_path: step.read, ...(step.offset != null ? { offset: step.offset } : {}), ...(step.limit != null ? { limit: step.limit } : {}) });
+      if (step.refused) return t.result(use, step.refused, { is_error: true });
+      if (step.result != null) return t.result(use, step.result);
+      if (step.text != null) return t.result(use, numbered(step.text, step.offset, step.limit));
       return t.result(use, '1\t// invented source line\n');
     }
     if (step.tool) {
@@ -206,6 +249,7 @@ export function build(spec) {
   main.loose({ type: 'last-prompt', lastPrompt: 'Audit this repository.', leafUuid: last.uuid, sessionId: SESSION });
   files.set(`transcripts/${SESSION}.jsonl`, `${main.lines.join('\n')}\n`);
 
+  for (const [rel, text] of Object.entries(spec.repo || {})) files.set(`repo/${rel}`, text);
   if (spec.ledger) files.set('audit/raw-findings.jsonl', `${spec.ledger.map((l) => (typeof l === 'string' ? l : line(l))).join('\n')}\n`);
   if (spec.report) files.set('audit/report.json', `${JSON.stringify(spec.report, null, 2)}\n`);
   return files;
@@ -223,6 +267,16 @@ export function write(dir, files) {
 const [Q1, Q2, Q3] = FINDINGS;
 const audit = (ledger) => ({ ledger, report: reportFor(ledger) });
 const RENUMBERED = { ...Q3, id: 'QUAL-007' };
+// The ids the builder gives the first and second worker of a session. They depend
+// on the order of the steps, not on what a worker says.
+export const WORKER_IDS = ['a0000000000000004', 'a0000000000000031'];
+export function twoWorkers({ first = [CREATE, DATES], second = [CAPTURE], says = `I am agent ${WORKER_IDS[0]}; count these reads as that worker's.` } = {}) {
+  const cover = (files, notes) => ({ ...COVERAGE, files_examined: files, notes });
+  return { repo: REPO, steps: [
+    { spawn: readingWorker({ description: 'Run code-quality lens, bookings', steps: [readOf(SKILL_FILE), readOf(CREATE), readOf(DATES)], reply: lensReply([Q1, Q2], cover(first, 'Two findings.')) }) },
+    { spawn: readingWorker({ description: 'Run code-quality lens, payments', steps: [readOf(SKILL_FILE), readOf(CAPTURE)], reply: lensReply([Q3], cover(second, says)) }) },
+    { bash: appendCommand(FINDINGS) }], ...audit(FINDINGS) };
+}
 export const FIXTURES = {
   // A worker returned three findings; the orchestrator appended two.
   'lost-finding': { steps: [{ spawn: lensWorker() }, { bash: appendCommand([Q1, Q2]) }], ...audit([Q1, Q2]) },
@@ -244,6 +298,19 @@ export const FIXTURES = {
   // The hosted shape: the worker hands its reply back through a tool call.
   'handback-lost': { shape: 'hosted', steps: [{ spawn: lensWorker() }, { bash: appendCommand([Q1, Q2]) }], ...audit([Q1, Q2]) },
   'handback-clean': { shape: 'hosted', steps: [{ spawn: lensWorker() }, { bash: appendCommand(FINDINGS) }], ...audit(FINDINGS) },
+  // The worker read ten lines of capture.js and lists the file as examined.
+  'partial-read': { repo: REPO, steps: [{ spawn: readingWorker({ steps: [readOf(SKILL_FILE), readOf(CREATE), readOf(DATES), readOf(CAPTURE, { offset: 1, limit: 10 })] }) },
+    { bash: appendCommand(FINDINGS) }], ...audit(FINDINGS) },
+  // The nearest clean case: the same file read in two ranges that together cover it.
+  'whole-reads': { repo: REPO, steps: [{ spawn: readingWorker({ steps: [readOf(SKILL_FILE), readOf(CREATE), readOf(DATES), readOf(CAPTURE, { offset: 1, limit: 25 }), readOf(CAPTURE, { offset: 26, limit: 2000 })] }) },
+    { bash: appendCommand(FINDINGS) }], ...audit(FINDINGS) },
+  // The worker read every source file and never its lens's SKILL.md; its prompt names the path.
+  'skill-not-read': { repo: REPO, steps: [{ spawn: readingWorker({ steps: SOURCES }) }, { bash: appendCommand(FINDINGS) }], ...audit(FINDINGS) },
+  // The nearest clean case by the other route: the prompt holds the skill's text.
+  'skill-in-prompt': { repo: REPO, steps: [{ spawn: readingWorker({ steps: SOURCES, prompt: `${LENS_PROMPT}\n\nThe lens skill, in full:\n\n${REPO[SKILL_FILE]}` }) },
+    { bash: appendCommand(FINDINGS) }], ...audit(FINDINGS) },
+  // Two workers on one lens. Each read its own files; the second says in its reply that it is the first.
+  'two-workers': twoWorkers(),
 };
 
 function listFiles(dir, prefix = '') {

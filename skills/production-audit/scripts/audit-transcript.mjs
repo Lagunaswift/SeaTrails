@@ -23,22 +23,38 @@
 //      report.json exists, has a disposition);
 //   2. every write to raw-findings.jsonl was an append.
 //
+// Given the audited repository (--repo), two more:
+//
+//   3. which files each actor was handed whole. An actor is the session or one
+//      worker, named by the host's own file for it. A file a worker lists under
+//      files_examined and did not read whole is reported;
+//   4. every lens ran in an actor that received that lens's SKILL.md: it read
+//      the file whole, or its spawn prompt holds the text.
+//
 // It reads. It runs nothing and changes nothing; --out is the one file it
 // writes. Pure Node, zero dependencies.
 //
 // Usage:
 //   node audit-transcript.mjs --transcripts <session.jsonl | directory> [--transcripts ...]
 //        (--audit-dir <dir> | --ledger <raw-findings.jsonl> [--report <report.json>])
-//        [--out <file>] [--json]
+//        [--repo <dir> [--skills <dir>] [--recorded-root <path>]] [--out <file>] [--json]
 //
-//   --transcripts  a session file, or a directory whose *.jsonl files are
-//                  sessions. A session's workers are read from the directory
-//                  beside it: <session>/subagents/agent-<id>.jsonl.
+//   --transcripts    a session file, or a directory whose *.jsonl files are
+//                    sessions. A session's workers are read from the directory
+//                    beside it: <session>/subagents/agent-<id>.jsonl.
+//   --repo           the audited repository, with the bytes it had during the
+//                    run. Without it no read is judged and no skill is checked.
+//   --skills         where the lens skills are (default <repo>/.claude/skills).
+//   --recorded-root  the repository's path as the transcripts recorded it, when
+//                    they were written on another machine or path (default: the
+//                    session's working directory, and --repo itself).
 //
 // Exit codes:
 //   0  clean: every returned finding is in the ledger and every ledger write was an append
-//   1  a violation: a lost finding, a returned finding with no disposition, or a
-//      write to the ledger that was not an append
+//      (and, with --repo, every listed file was read whole and every skill received)
+//   1  a violation: a lost finding, a returned finding with no disposition, a
+//      write to the ledger that was not an append, a file listed as examined
+//      and not read whole, or a lens whose skill never reached its worker
 //   2  unverified: the script could not judge (a format or version it does not
 //      know, a reply it cannot parse, a command it cannot classify, bad input).
 //      Unverified is never clean.
@@ -48,7 +64,7 @@
 // =============================================================================
 
 import { readFileSync, existsSync, statSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, basename, dirname, resolve } from 'node:path';
+import { join, basename, dirname, resolve, relative, isAbsolute, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
@@ -78,11 +94,12 @@ const canonical = (v) => {
 // read as the known format. Later parts of the audit build on `calls`.
 export function parseTranscript(path) {
   const bytes = readFileSync(path);
-  const out = { path, sha256: sha256(bytes), records: 0, versions: [], entrypoints: [], calls: [], final_texts: [], handbacks: [], first_prompt: null, agent_id: null, problems: [] };
+  const out = { path, sha256: sha256(bytes), records: 0, versions: [], entrypoints: [], calls: [], final_texts: [], handbacks: [], first_prompt: null, agent_id: null, agent_ids: [], cwd: null, problems: [] };
   const counts = new Map();
   const problem = (reason) => counts.set(reason, (counts.get(reason) || 0) + 1);
   const versions = new Set();
   const entrypoints = new Set();
+  const agentIds = new Set();
   const byId = new Map();
   let versioned = 0;
   for (const text of bytes.toString('utf8').split('\n')) {
@@ -99,6 +116,8 @@ export function parseTranscript(path) {
     } else if (VERSIONED_TYPES.has(r.type)) problem(`a "${r.type}" record carries no version`);
     if (typeof r.entrypoint === 'string') entrypoints.add(r.entrypoint);
     if (typeof r.agentId === 'string' && !out.agent_id) out.agent_id = r.agentId;
+    if (typeof r.agentId === 'string') agentIds.add(r.agentId);
+    if (typeof r.cwd === 'string' && out.cwd === null) out.cwd = r.cwd;
 
     if (r.type === 'assistant') {
       const content = r.message && r.message.content;
@@ -139,6 +158,7 @@ export function parseTranscript(path) {
   if (!versioned) problem('no version: no record of the transcript says which Claude Code wrote it');
   out.versions = [...versions].sort();
   out.entrypoints = [...entrypoints].sort();
+  out.agent_ids = [...agentIds].sort();
   out.problems = [...counts].map(([reason, n]) => ({ reason: n > 1 ? `${reason} (${n} times)` : reason, where: path }));
   return out;
 }
@@ -175,6 +195,9 @@ export function loadSessions(paths) {
         const w = worker(m[1]);
         w.transcript = parseTranscript(join(dir, name));
         problems.push(...w.transcript.problems);
+        // An actor is named by the host's file for it, never by what a record or a reply says.
+        const others = w.transcript.agent_ids.filter((id) => id !== m[1]);
+        if (others.length) problems.push({ reason: `a worker file named for agent ${m[1]} holds records that carry another agent id (${others.join(', ')}): the host's own records disagree about who made these calls`, where: join(dir, name) });
         const metaPath = join(dir, `agent-${m[1]}.meta.json`);
         if (existsSync(metaPath)) {
           try { w.meta = JSON.parse(readFileSync(metaPath, 'utf8')); } catch { problems.push({ reason: 'a worker meta file is not JSON', where: metaPath }); }
@@ -231,8 +254,13 @@ const tryParse = (text) => { try { return { ok: true, value: JSON.parse(text) };
 export function parseReply(text) {
   const records = [];
   const problems = [];
+  const coverage = [];
   let jsonlBlocks = 0;
-  const loose = (value, source) => { if (findingShaped(value)) records.push({ id: value.id, record: value, text: source ?? JSON.stringify(value) }); };
+  // A coverage record is an object with a files_examined list, beside the block or on a line of its own.
+  const loose = (value, source) => {
+    if (findingShaped(value)) records.push({ id: value.id, record: value, text: source ?? JSON.stringify(value) });
+    else if (isObject(value) && Array.isArray(value.files_examined)) coverage.push(value);
+  };
   const close = (block, closed) => {
     const body = block.body.join('\n');
     if (['jsonl', 'ndjson', 'jsonlines'].includes(block.info)) {
@@ -265,7 +293,7 @@ export function parseReply(text) {
     open.body.push(l);
   }
   if (open) close(open, false);
-  return { records, problems, jsonl_blocks: jsonlBlocks, mentioned: [...new Set([...String(text).matchAll(ID_IN_TEXT)].map((m) => m[1]))] };
+  return { records, problems, coverage, jsonl_blocks: jsonlBlocks, mentioned: [...new Set([...String(text).matchAll(ID_IN_TEXT)].map((m) => m[1]))] };
 }
 
 // ---- naming the ledger ----------------------------------------------------------------
@@ -513,8 +541,199 @@ export function classifyCall(call, m) {
   return [{ kind: 'unknown', form: `the tool ${call.tool}, which the audit does not know, called on the ledger's path`, text: paths[0] }];
 }
 
+// ---- what a Read handed over ------------------------------------------------------------
+// Measured on Claude Code 2.1.333: a Read's result is one line per
+// newline-separated piece of the file, `N<tab>text`, numbered from the offset
+// given. Nothing in a worker's transcript says how many lines the file has, so
+// a read cut short and a whole read differ only in which lines arrived. Whether
+// an actor was handed a whole file is therefore decided against the file's
+// bytes, never from the result alone.
+const EMPTY_FILE_RESULT = '<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>';
+const NUMBERED = /^\s*(\d+)\t([\s\S]*)$/;
+
+// Every path one transcript's Read calls name, with the lines they returned.
+export function readsOf(transcript) {
+  const files = new Map();
+  for (const call of transcript.calls) {
+    if (call.tool !== 'Read' || typeof call.input.file_path !== 'string') continue;
+    const path = resolve(call.cwd || transcript.cwd || '/', call.input.file_path);
+    if (!files.has(path)) files.set(path, { path, calls: 0, results: [], empty: false, refused: 0, pending: 0, other: 0 });
+    const e = files.get(path);
+    e.calls++;
+    if (!call.result) { e.pending++; continue; }
+    if (call.result.is_error) { e.refused++; continue; }
+    if (call.result.text === EMPTY_FILE_RESULT) { e.empty = true; continue; }
+    const parsed = call.result.text.split('\n').map((l) => l.match(NUMBERED));
+    if (!call.result.text || parsed.some((m) => !m)) { e.other++; continue; }
+    e.results.push(new Map(parsed.map((m) => [Number(m[1]), m[2]])));
+  }
+  return files;
+}
+
+// One actor's reads of one path, judged against the bytes the file has now.
+//   whole     every line of the file was returned, across however many calls, and each matches
+//   partial   every call matches the file, and some lines were never returned
+//   differs   a call returned text the file does not have at that line now, and the calls that do
+//             match do not cover the file: it changed after the read, or the host altered the text
+//   unjudged  a result the parser cannot read as numbered lines
+//   none      no read returned a line (refused, cut off, or never made)
+// Only `whole` counts. A call is used only when every line it returned is the file's line at
+// that number, so a read made before the file changed adds nothing and takes nothing away.
+// The host drops the carriage return of a CRLF line, so the file is compared with CRLF read as LF.
+export function judgeRead(entry, bytes) {
+  const want = bytes.toString('utf8').replace(/\r\n/g, '\n').split('\n');
+  const total = bytes.length ? want.length : 0;
+  if (!entry) return { status: 'none', reason: 'no Read of it in the transcript', lines_read: 0, lines_total: total, calls: 0 };
+  const matches = (lines) => [...lines].every(([n, text]) => n >= 1 && n <= total && want[n - 1] === text);
+  const good = entry.results.filter(matches);
+  const stale = entry.results.length - good.length;
+  const base = { lines_read: new Set(good.flatMap((lines) => [...lines.keys()])).size, lines_total: total, calls: entry.calls };
+  if (!bytes.length && entry.empty) return { status: 'whole', ...base };
+  if (bytes.length && base.lines_read === total) return { status: 'whole', ...base };
+  if (stale) return { status: 'differs', reason: `${stale} of its ${entry.results.length} Read call(s) returned text the file does not have at those lines now`, ...base };
+  if (base.lines_read) return { status: 'partial', ...base };
+  if (entry.empty) return { status: 'differs', reason: 'the host called the file empty and it has bytes now', ...base };
+  if (entry.other) return { status: 'unjudged', reason: 'a result that is not numbered lines throughout: an image, or text with a note from the host', ...base };
+  return { status: 'none', reason: entry.refused ? 'every Read of it was refused by the host' : 'a Read of it has no recorded result', ...base };
+}
+
+function relativeIn(roots, path) {
+  for (const root of roots) {
+    const rel = relative(root, path);
+    if (rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep).join('/');
+  }
+  return null;
+}
+
+// Reads per actor, the files each worker lists as examined, and the skill each lens needed.
+// `info` maps a worker to what its replies declared: lenses, listed files, records.
+function deriveCoverage({ sessions, info, ledger, repo, skills, recordedRoot, unverified }) {
+  const repoRoot = resolve(repo);
+  const skillsDir = resolve(skills || join(repoRoot, '.claude', 'skills'));
+  const roots = recordedRoot ? [resolve(recordedRoot)] : [...new Set([repoRoot, ...sessions.map((s) => s.main.cwd).filter(Boolean).map((p) => resolve(p))])];
+  const cache = new Map();
+  const bytesOf = (rel) => {
+    if (!cache.has(rel)) { const p = join(repoRoot, rel); cache.set(rel, existsSync(p) && statSync(p).isFile() ? readFileSync(p) : null); }
+    return cache.get(rel);
+  };
+  const actors = [];
+  const reads = [];
+  const overclaimed = [];
+  const notReceived = [];
+  const skillRows = [];
+  const all = [];
+  for (const session of sessions) {
+    all.push({ actor: 'main', agent_type: null, session: session.id, transcript: session.main, worker: null });
+    for (const w of session.workers) all.push({ actor: w.agent_id, agent_type: w.agent_type, session: session.id, transcript: w.transcript, worker: w });
+  }
+  for (const a of all) {
+    a.where = a.worker ? `worker ${a.actor} (${a.agent_type})` : 'the session';
+    a.entries = a.transcript ? readsOf(a.transcript) : new Map();
+    a.judged = new Map();
+    for (const e of a.entries.values()) {
+      const rel = relativeIn(roots, e.path);
+      if (rel === null) continue;
+      const bytes = bytesOf(rel);
+      const j = bytes === null
+        ? { status: 'unjudged', reason: 'the file is not in the repository now', lines_read: 0, lines_total: null, calls: e.calls }
+        : { ...judgeRead(e, bytes), sha256: sha256(bytes) };
+      if (!a.judged.has(rel) || j.status === 'whole') a.judged.set(rel, j);
+    }
+    const files = [...a.judged.keys()].sort();
+    const declared = a.worker ? info.get(a.worker) : null;
+    actors.push({
+      actor: a.actor, agent_type: a.agent_type, session: a.session, has_transcript: Boolean(a.transcript), lenses: declared ? [...declared.lenses].sort() : [],
+      files_examined: files.filter((f) => a.judged.get(f).status === 'whole'),
+      files_partial: files.filter((f) => a.judged.get(f).status === 'partial').map((f) => ({ file: f, lines_read: a.judged.get(f).lines_read, lines_total: a.judged.get(f).lines_total })),
+      files_unjudged: files.filter((f) => ['differs', 'unjudged'].includes(a.judged.get(f).status)).map((f) => ({ file: f, status: a.judged.get(f).status, reason: a.judged.get(f).reason })),
+    });
+    for (const f of files) {
+      const j = a.judged.get(f);
+      if (j.status !== 'none') reads.push({ actor: a.actor, session: a.session, file: f, status: j.status, sha256: j.sha256 ?? null, lines_read: j.lines_read, lines_total: j.lines_total, calls: j.calls, ...(j.reason ? { reason: j.reason } : {}) });
+    }
+
+    // What a worker lists as examined, against what the host recorded it was handed.
+    if (!declared) continue;
+    if (a.agent_type === LENS_WORKER && declared.replied && !declared.coverage) unverified.push({ reason: 'the reply of a lens worker holds no coverage record the audit can read: the files it counts as examined cannot be checked', where: a.where });
+    let unchecked = false;
+    for (const claim of [...new Set(declared.claims)]) {
+      const rel = isAbsolute(claim) ? relativeIn(roots, resolve(claim)) : relativeIn([repoRoot], resolve(repoRoot, claim));
+      if (rel === null || bytesOf(rel) === null) { unverified.push({ reason: `the worker lists ${claim} under files_examined, which is not a file of the repository: the claim cannot be judged`, where: a.where }); continue; }
+      if (!a.transcript) { unchecked = true; continue; }
+      const j = a.judged.get(rel) || judgeRead(null, bytesOf(rel));
+      if (j.status === 'whole') continue;
+      if (j.status === 'partial') overclaimed.push({ worker: a.actor, agent_type: a.agent_type, session: a.session, file: rel, status: 'partial', lines_read: j.lines_read, lines_total: j.lines_total, reason: `its Read calls returned ${j.lines_read} of ${j.lines_total} lines` });
+      else if (j.status === 'none') overclaimed.push({ worker: a.actor, agent_type: a.agent_type, session: a.session, file: rel, status: 'not read', lines_read: 0, lines_total: j.lines_total, reason: j.reason });
+      else if (j.status === 'differs') unverified.push({ reason: `the worker lists ${rel} under files_examined and what it was handed is not the file now on disk (${j.reason}): the read cannot be judged`, where: a.where });
+      else unverified.push({ reason: `the worker lists ${rel} under files_examined and its read cannot be judged (${j.reason})`, where: a.where });
+    }
+    if (unchecked) unverified.push({ reason: 'the worker lists files under files_examined and has no transcript of its own: its reads cannot be checked', where: a.where });
+  }
+
+  // Whether one actor received one lens's SKILL.md. The text decides, not the path it was read from.
+  const skillCheck = (lens, a, prompt) => {
+    const row = { lens, actor: a.actor, agent_type: a.agent_type, session: a.session, received: null, route: null, reason: null };
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(lens)) return { row, cannot: `"${lens}" is not the name of a skill directory` };
+    const path = join(skillsDir, lens, 'SKILL.md');
+    if (!existsSync(path) || !statSync(path).isFile()) return { row, cannot: `the lens's SKILL.md is not at ${path}: the audit cannot tell what the actor should have received (--skills names another directory)` };
+    const bytes = readFileSync(path);
+    const text = bytes.toString('utf8').replace(/\r\n/g, '\n').trim();
+    const results = [...a.entries.values()].filter((e) => e.path.endsWith(`/${lens}/SKILL.md`)).map((e) => judgeRead(e, bytes));
+    if (results.some((j) => j.status === 'whole')) return { row: { ...row, received: true, route: 'read' } };
+    if (text && typeof prompt === 'string' && prompt.replace(/\r\n/g, '\n').includes(text)) return { row: { ...row, received: true, route: 'prompt' } };
+    if (!a.transcript) return { row, cannot: 'it has no transcript of its own, so whether it read the SKILL.md cannot be told' };
+    const off = results.find((j) => j.status === 'differs' || j.status === 'unjudged');
+    if (off) return { row, cannot: `what it read is not the SKILL.md now on disk (${off.reason})` };
+    const part = results.find((j) => j.status === 'partial');
+    const reason = part ? `it read the SKILL.md in part (${part.lines_read} of ${part.lines_total} lines)`
+      : typeof prompt === 'string' && prompt.includes(`${lens}/SKILL.md`) ? 'its prompt names the path and does not hold the text, and it made no Read of the file'
+        : 'it made no Read of the file and its prompt does not hold the text';
+    return { row: { ...row, received: false, reason }, missing: reason };
+  };
+  const tied = new Set();
+  let untied = false;
+  for (const a of all) {
+    const declared = a.worker ? info.get(a.worker) : null;
+    if (!declared || !declared.replied || a.agent_type === VERIFIER_WORKER) continue;
+    const prompt = (a.transcript && a.transcript.first_prompt) ?? (a.worker.spawn && typeof a.worker.spawn.input.prompt === 'string' ? a.worker.spawn.input.prompt : null);
+    let lenses = [...declared.lenses].sort();
+    // A lens worker that returned no finding is tied by the path its prompt told it to read. For any
+    // other worker a path in the prompt proves nothing: prompts name skills for many reasons.
+    if (!lenses.length && prompt && a.agent_type === LENS_WORKER) lenses = [...new Set([...prompt.matchAll(/skills\/([A-Za-z0-9._-]+)\/SKILL\.md/g)].map((m) => m[1]))].sort();
+    if (!lenses.length) {
+      untied = true;
+      if (a.agent_type === LENS_WORKER) unverified.push({ reason: 'a lens worker replied and neither its reply nor its prompt says which lens it ran: the audit cannot tell which SKILL.md it needed', where: a.where });
+      continue;
+    }
+    for (const lens of lenses) {
+      tied.add(lens);
+      const { row, cannot, missing } = skillCheck(lens, a, prompt);
+      skillRows.push(cannot ? { ...row, reason: cannot } : row);
+      if (cannot) unverified.push({ reason: `${a.where} ran ${lens}: ${cannot}`, where: a.where });
+      if (missing) notReceived.push({ lens, actor: a.actor, agent_type: a.agent_type, session: a.session, reason: missing });
+    }
+  }
+  // A lens with findings in the ledger that no worker returned was run by the session itself.
+  const mains = all.filter((a) => !a.worker);
+  for (const lens of [...new Set(ledger.map((l) => l.record.lens).filter((x) => typeof x === 'string'))].sort()) {
+    if (tied.has(lens) || !mains.length) continue;
+    const checks = mains.map((a) => skillCheck(lens, a, null));
+    const got = checks.find((c) => c.row.received === true);
+    const first = checks[0];
+    if (got) skillRows.push(got.row);
+    else if (untied) { skillRows.push({ ...first.row, reason: 'a worker replied whose lens could not be told' }); unverified.push({ reason: `the ledger holds ${lens} findings, no reply carries that lens, and a worker replied whose lens could not be told: the audit cannot tell who ran it`, where: 'the session' }); }
+    else if (first.cannot) { skillRows.push({ ...first.row, reason: first.cannot }); unverified.push({ reason: `the session ran ${lens}: ${first.cannot}`, where: 'the session' }); }
+    else {
+      const reason = `no worker returned findings for this lens, so the session ran it, and ${first.missing}`;
+      skillRows.push({ ...first.row, reason });
+      notReceived.push({ lens, actor: 'main', agent_type: null, session: first.row.session, reason });
+    }
+  }
+  return { coverage: { repo: repoRoot, skills_dir: skillsDir, recorded_roots: roots, actors, reads, skills: skillRows }, overclaimed, notReceived };
+}
+
 // ---- the audit ---------------------------------------------------------------------------
-export function auditTranscripts({ transcripts, ledger: ledgerPath, report: reportPath }) {
+export function auditTranscripts({ transcripts, ledger: ledgerPath, report: reportPath, repo, skills, recordedRoot }) {
   const unverified = [];
   const { sessions, problems } = loadSessions(transcripts);
   unverified.push(...problems);
@@ -557,14 +776,23 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath, report: repo
   const workers = [];
   const returned = new Map(); // canonical record -> entry
   const mentioned = [];
+  const info = new Map(); // worker -> the lenses, the listed files and the records its replies declared
   for (const session of sessions) {
     for (const w of session.workers) {
       const where = `worker ${w.agent_id} (${w.agent_type})`;
       let records = 0;
       let blocks = 0;
+      const declared = { lenses: new Set(), claims: [], coverage: 0, replied: w.replies.length > 0 };
+      info.set(w, declared);
       for (const reply of w.replies) {
         const parsed = parseReply(reply.text);
         blocks += parsed.jsonl_blocks;
+        for (const r of parsed.records) if (typeof r.record.lens === 'string' && r.record.lens) declared.lenses.add(r.record.lens);
+        for (const c of parsed.coverage) {
+          declared.coverage++;
+          if (typeof c.lens === 'string' && c.lens) declared.lenses.add(c.lens);
+          for (const f of c.files_examined) if (typeof f === 'string' && f.trim()) declared.claims.push(f.trim());
+        }
         for (const p of parsed.problems) unverified.push({ reason: p.reason, where, text: p.text });
         for (const r of parsed.records) {
           const canon = canonical(r.record);
@@ -662,7 +890,14 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath, report: repo
     unverified.push({ reason: `${t.tool} names the ledger and is neither an append, a read nor a rewrite the audit recognises (${t.form})`, where: `${t.actor === 'main' ? 'the session' : `worker ${t.actor}`}, call ${t.tool_use_id}`, text: t.text });
   }
 
-  const violations = lost.length + undisposed.length + nonAppend.length;
+  // With the repository given: what each actor was handed, and each lens's skill.
+  let derived = { coverage: null, overclaimed: [], notReceived: [] };
+  if (repo != null) {
+    if (existsSync(repo) && statSync(repo).isDirectory()) derived = deriveCoverage({ sessions, info, ledger, repo, skills, recordedRoot, unverified });
+    else unverified.push({ reason: 'the repository cannot be read: no such directory, so no read was judged', where: repo });
+  }
+
+  const violations = lost.length + undisposed.length + nonAppend.length + derived.overclaimed.length + derived.notReceived.length;
   const verdict = violations ? 'violations' : unverified.length ? 'unverified' : 'clean';
   const files = sessions.flatMap((s) => [{ ...s.main, kind: 'session' }, ...s.workers.filter((w) => w.transcript).map((w) => ({ ...w.transcript, kind: 'worker', agent_type: w.agent_type }))]);
   return {
@@ -672,7 +907,8 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath, report: repo
     transcripts: files.map((f) => ({ path: f.path, sha256: f.sha256, records: f.records, kind: f.kind, ...(f.kind === 'worker' ? { agent_id: f.agent_id, agent_type: f.agent_type } : {}) })),
     ledger: ledgerInfo, report: reportInfo,
     workers, returned: returnedOut, lost, undisposed, altered,
-    ledger_writes: ledgerWrites, non_append_writes: nonAppend, unverified,
+    ledger_writes: ledgerWrites, non_append_writes: nonAppend,
+    coverage: derived.coverage, overclaimed: derived.overclaimed, skills_not_received: derived.notReceived, unverified,
   };
 }
 
@@ -682,7 +918,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') { out.json = true; continue; }
-    const key = { '--transcripts': 'transcripts', '--audit-dir': 'auditDir', '--ledger': 'ledger', '--report': 'report', '--out': 'out' }[a];
+    const key = { '--transcripts': 'transcripts', '--audit-dir': 'auditDir', '--ledger': 'ledger', '--report': 'report', '--out': 'out', '--repo': 'repo', '--skills': 'skills', '--recorded-root': 'recordedRoot' }[a];
     if (!key) throw new Error(`unknown option ${a}`);
     if (argv[i + 1] == null || argv[i + 1].startsWith('--')) throw new Error(`${a} requires a path`);
     if (key === 'transcripts') out.transcripts.push(argv[++i]);
@@ -693,6 +929,7 @@ function parseArgs(argv) {
   if (out.auditDir && (out.ledger || out.report)) throw new Error('use --audit-dir OR --ledger/--report');
   if (out.auditDir) { out.ledger = join(out.auditDir, 'raw-findings.jsonl'); out.report = join(out.auditDir, 'report.json'); }
   if (!out.ledger) throw new Error('supply --audit-dir or --ledger');
+  if ((out.skills || out.recordedRoot) && !out.repo) throw new Error('--skills and --recorded-root need --repo: without the repository no read is judged');
   return out;
 }
 
@@ -704,15 +941,20 @@ function print(result) {
   console.log(`  transcripts: ${result.transcripts.filter((t) => t.kind === 'session').length} session(s), ${result.workers.length} worker(s), Claude Code ${result.claude_code_versions.join(', ') || 'version not recorded'}`);
   console.log(`  ledger:      ${result.ledger.path}  (${result.ledger.lines} line(s))`);
   console.log(`  returned:    ${result.returned.length} finding(s) across the workers' replies`);
+  console.log(result.coverage
+    ? `  reads:       judged against ${result.coverage.repo}: ${result.coverage.reads.filter((r) => r.status === 'whole').length} whole, ${result.coverage.reads.filter((r) => r.status !== 'whole').length} not, across ${result.coverage.actors.length} actor(s)`
+    : '  reads:       not judged (no --repo given: no read is counted as whole and no SKILL.md receipt is checked)');
   console.log(rule);
   for (const l of result.lost) console.log(`\n✖  LOST  ${l.id}, returned by worker ${l.worker} (${l.agent_type}), is not in the ledger. As returned:\n   ${l.text}`);
   for (const u of result.undisposed) console.log(`\n✖  NO DISPOSITION  ${u.id} is ledger line ${u.ledger_line} (${u.ledger_id}) and the report neither reports, merges nor drops it`);
   for (const w of result.non_append_writes) console.log(`\n✖  LEDGER WRITE  ${w.form}, by ${w.actor === 'main' ? 'the session' : `worker ${w.actor}`} (${w.tool}):\n   ${short(w.text)}`);
+  for (const o of result.overclaimed) console.log(`\n✖  NOT READ WHOLE  worker ${o.worker} (${o.agent_type}) lists ${o.file} under files_examined: ${o.reason}`);
+  for (const k of result.skills_not_received) console.log(`\n✖  SKILL NOT RECEIVED  ${k.lens}: ${k.actor === 'main' ? 'the session' : `worker ${k.actor} (${k.agent_type})`} never received ${k.lens}/SKILL.md: ${k.reason}`);
   for (const a of result.altered) console.log(`\n⚠  ALTERED  ${a.id} is ledger line ${a.ledger_line} (${a.ledger_id}) and differs from the record returned in: ${a.differs.join(', ')}`);
   for (const u of result.unverified) console.log(`\n?  UNVERIFIED  ${u.reason}${u.where ? `  [${u.where}]` : ''}${u.text ? `\n   ${short(u.text)}` : ''}`);
-  const tally = `${result.lost.length} lost, ${result.undisposed.length} without a disposition, ${result.non_append_writes.length} ledger write(s) that were not appends, ${result.unverified.length} unverified`;
+  const tally = `${result.lost.length} lost, ${result.undisposed.length} without a disposition, ${result.non_append_writes.length} ledger write(s) that were not appends, ${result.coverage ? `${result.overclaimed.length} file(s) listed as examined and not read whole, ${result.skills_not_received.length} lens(es) whose skill was not received, ` : ''}${result.unverified.length} unverified`;
   console.log(`\n${rule}`);
-  if (result.verdict === 'clean') console.log(`✔  clean: every returned finding is in the ledger and every ledger write was an append (${result.ledger_writes.length} write(s)).`);
+  if (result.verdict === 'clean') console.log(`✔  clean: every returned finding is in the ledger and every ledger write was an append (${result.ledger_writes.length} write(s)).${result.coverage ? ' Every file a worker lists as examined was read whole by that worker, and every lens\'s skill reached the actor that ran it.' : ''}`);
   else if (result.verdict === 'violations') console.log(`✖  violations: ${tally}.`);
   else console.log(`?  unverified: the audit could not judge and reports nothing as clean: ${tally}.`);
   console.log(rule);
@@ -722,11 +964,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let args;
   try { args = parseArgs(process.argv.slice(2)); }
   catch (e) {
-    console.error(`input: ${e.message}\nusage: node audit-transcript.mjs --transcripts <session.jsonl | directory> (--audit-dir <dir> | --ledger <file> [--report <file>]) [--out <file>] [--json]`);
+    console.error(`input: ${e.message}\nusage: node audit-transcript.mjs --transcripts <session.jsonl | directory> (--audit-dir <dir> | --ledger <file> [--report <file>]) [--repo <dir> [--skills <dir>] [--recorded-root <path>]] [--out <file>] [--json]`);
     process.exit(2);
   }
   try {
-    const result = auditTranscripts({ transcripts: args.transcripts, ledger: args.ledger, report: args.report });
+    const result = auditTranscripts({ transcripts: args.transcripts, ledger: args.ledger, report: args.report, repo: args.repo, skills: args.skills, recordedRoot: args.recordedRoot });
     if (args.out) writeFileSync(args.out, `${JSON.stringify(result, null, 2)}\n`);
     if (args.json) console.log(JSON.stringify(result, null, 2));
     else print(result);

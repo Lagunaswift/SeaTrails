@@ -42,8 +42,19 @@ export function inventory(root) {
 }
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const equalSet = (a, b) => Array.isArray(a) && a.length === new Set(a).size && a.length === b.size && a.every(v => b.has(v));
+// What the host's session transcripts recorded, as audit-transcript.mjs derives it with --repo:
+// one entry per actor and file, `whole` when every line of the file reached that actor.
+// An actor there is the session or a worker under the id the host gave it, not a name anyone typed.
+const backing = (actor, file, sha256) => `${actor}\n${file}\n${sha256}`;
+function wholeReads(coverage) {
+  if (!coverage || typeof coverage !== 'object' || !Array.isArray(coverage.reads)) throw Error('transcript audit holds no reads: run audit-transcript.mjs with --repo so receipts can be checked against the host\'s record');
+  return new Set(coverage.reads.filter(r => r && r.status === 'whole' && nonempty(r.actor) && nonempty(r.file) && nonempty(r.sha256)).map(r => backing(r.actor, r.file, r.sha256)));
+}
 
-export function checkAssurance(report, ledger, repo, directory) {
+// hostReads is undefined when no transcript audit was supplied, and otherwise that audit's
+// `coverage` (null when it judged no read). Supplied, every receipt must be a whole read the
+// host recorded for that actor at the receipt's hash.
+export function checkAssurance(report, ledger, repo, directory, hostReads) {
   if (!repo || !directory) throw Error('--repo and --assurance are required');
   if (![1, 2].includes(report.assurance_version)) throw Error('report.assurance_version must be 1 or 2');
   const readJSON = name => JSON.parse(readFileSync(resolve(directory, name), 'utf8'));
@@ -64,11 +75,16 @@ export function checkAssurance(report, ledger, repo, directory) {
   const byLens = new Map([...run].map(l => [l, new Set()]));
   const byActor = new Map();
   const authorLenses = new Map();
+  const host = hostReads === undefined ? null : wholeReads(hostReads);
   let previous = manifestHash;
   for (const [i, record] of reads.entries()) {
     const { receipt_sha256, ...body } = record;
     if (record.sequence !== i + 1 || record.previous !== previous || receipt_sha256 !== hash(canonical(body)) || record.run_id !== manifest.run_id) throw Error('broken read receipt chain');
     if (!files.has(record.file) || files.get(record.file) !== record.sha256 || !nonempty(record.actor) || !['audit', 'review'].includes(record.role)) throw Error('invalid source delivery receipt');
+    // A receipt written by `capture-source.mjs receipt` delivered no bytes: it says a worker read the file itself.
+    if (record.route !== undefined && record.route !== 'worker-read') throw Error('invalid source delivery receipt');
+    if (record.route === 'worker-read' && !host) throw Error(`receipt ${record.sequence} records a worker's own read and no transcript audit was supplied: it counts only beside the host's record of that read (--transcript-audit)`);
+    if (host && !host.has(backing(record.actor, record.file, record.sha256))) throw Error(`receipt ${record.sequence} is not backed by the host's record: no transcript shows ${record.actor} reading ${record.file} whole at this hash`);
     if (record.role === 'audit') {
       if (!run.has(record.lens)) throw Error('receipt belongs to an unrun lens');
       const key = `${record.actor}:${record.lens}`;
@@ -118,5 +134,6 @@ export function checkAssurance(report, ledger, repo, directory) {
   }
   if (canonical(inventory(repo)) !== canonical(actual)) throw Error('source changed during validation');
   return { files_total: files.size - excluded.size, files_delivered: examined.size,
-    exclusions: manifest.exclusions, reviews: reviews.length, run_id: manifest.run_id, manifest_sha256: manifestHash };
+    exclusions: manifest.exclusions, reviews: reviews.length, run_id: manifest.run_id, manifest_sha256: manifestHash,
+    receipts_backed: host ? reads.length : null };
 }
