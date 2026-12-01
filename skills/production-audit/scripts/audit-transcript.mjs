@@ -1021,6 +1021,7 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
   const outside = [];
   const outsideWrites = [];
   const refusedOutside = [];
+  const hostRefused = [];
   const packetActors = [];
   const probes = { observe_calls: 0, searches: 0, unavailable: 0, direct_judged: judgeTarget || packetDir !== null, executions: [] };
   let order = 0;
@@ -1074,6 +1075,9 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
         }
       } else if (call.tool === 'Bash' && typeof input.command === 'string') {
         const command = input.command;
+        // A shell call the host rejected never ran: it wrote nothing and executed nothing. A call
+        // that ran and failed is another matter, and is read like any other.
+        if (p && p.decision === 'reject') { hostRefused.push({ ...at, reason_type: typeof p.reasonType === 'string' ? p.reasonType : null, text: command }); continue; }
         // report.md: the renderer's own redirect, or anything else
         if (reportMatcher) {
           for (const e of classifyCommand(command, { ...reportMatcher, detail: true })) {
@@ -1206,7 +1210,7 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
     targetWrites, fixWrites, workerWrites: workerWrites.map(strip),
     reportWrites: reportWrites.map(strip), reportNotRendered: reportWrites.filter((w) => w.by !== 'renderer').map(strip),
     packet: packetDir === null ? null : { dir: packetDir, also, actors: packetActors, writes_outside: outsideWrites.map(strip), refused: refusedOutside.map(strip) },
-    readsOutside: outside.map(strip), probes,
+    readsOutside: outside.map(strip), probes, hostRefused: hostRefused.map(strip),
   };
 }
 
@@ -1448,7 +1452,7 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath = null, repor
     coverage: derived.coverage, overclaimed: derived.overclaimed, skills_not_received: derived.notReceived,
     boundaries: bounds.boundaries, target_writes: bounds.targetWrites, fix_mode_writes: bounds.fixWrites, worker_writes: bounds.workerWrites,
     report_writes: bounds.reportWrites, report_not_rendered: bounds.reportNotRendered,
-    packet: bounds.packet, reads_outside_packet: bounds.readsOutside, probes: bounds.probes,
+    packet: bounds.packet, reads_outside_packet: bounds.readsOutside, probes: bounds.probes, host_refused_calls: bounds.hostRefused,
     watch_list: watch, unverified,
   };
 }
@@ -1516,6 +1520,7 @@ function print(result) {
     const extra = Object.keys(w.tools || {}).filter((t) => !['Read', 'Grep', 'Glob', 'SubagentHandback'].includes(t));
     if (extra.length) console.log(`\n⚠  WORKER TOOLS  worker ${w.agent_id} (${w.agent_type}) called ${extra.join(', ')}: its definition gives it Read, Grep and Glob, so the host did not hold it to that`);
   }
+  for (const h of result.host_refused_calls) console.log(`\n⚠  REFUSED BY THE HOST  a shell call by ${who(h)} was rejected${h.reason_type ? ` (${h.reason_type})` : ''} and never ran; nothing in it is counted:\n   ${short(h.text)}`);
   for (const w of result.packet ? result.packet.writes_outside : []) console.log(`\n⚠  WROTE OUTSIDE THE PACKET  ${who(w)}: ${w.form}:\n   ${short(w.text)}`);
   for (const r of result.packet ? result.packet.refused : []) console.log(`\n⚠  REFUSED OUTSIDE THE PACKET  ${who(r)}: ${r.form}; nothing was read:\n   ${short(r.path)}`);
   for (const e of result.probes.executions) console.log(`\n⚠  ${e.via === 'direct' ? 'TARGET CODE RUN' : 'PROBE'}  ${e.via === 'direct' ? e.form : `observe.mjs${e.observation ? `, ${e.observation}` : ''}${e.result ? ` (${e.result})` : ''}`}, by ${who(e)}; executed: ${e.executed}. Approval: ${e.approval.established ? `${e.approval.value} (${e.approval.source})` : 'not established (the suite records no operator\'s allow)'}; the host ${e.host_permission ? `let the call run by ${e.host_permission.reason_type || 'a decision it gives no reason for'}${e.host_permission.decision === 'accept' ? '' : ` (${e.host_permission.decision})`}` : 'recorded no permission decision'}:\n   ${short(e.command)}`);

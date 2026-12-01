@@ -678,6 +678,14 @@ try {
     unverified('cd "$WORK" && rm notes.js', /cannot resolve/); ok('a removal after a cd the audit cannot follow is unverified');
     unverified('(cd /tmp && ls) && echo x > notes.js', /groups commands in parentheses/); ok('a relative write after a cd inside parentheses is unverified: where it ran cannot be told');
     clean('(cd /tmp && ls) && echo done'); ok('the same grouping with no write after it is clean');
+    const REJECTED = { decision: 'reject', reasonType: 'safetyCheck', reasonCode: 'safetyCheck', source: 'config' };
+    const refusedCall = inAudit({ bash: 'rm -rf src && npm test', exit: 1, permission: REJECTED });
+    expect(refusedCall, 0, 'clean'); assert.deepEqual(refusedCall.out.target_writes, []); assert.deepEqual(refusedCall.out.probes.executions, []);
+    assert.deepEqual(refusedCall.out.host_refused_calls.map((h) => [h.actor, h.tool, h.reason_type]), [['main', 'Bash', 'safetyCheck']]);
+    ok('a shell call the host rejected never ran: it is listed as refused, and nothing in it is a write or an execution');
+    const failedCall = inAudit({ bash: 'rm -rf src && npm test', exit: 1, permission: BY_CLASSIFIER });
+    expect(failedCall, 1, 'violations'); assert.equal(failedCall.out.probes.executions.length, 1); assert.deepEqual(failedCall.out.host_refused_calls, []);
+    ok('the same call let through, which then failed, is read like any other: a command that exits non-zero may have written first');
 
     // a worker that wrote: reported against the worker, and listed apart whatever it wrote to
     const general = (steps) => withRepo(variant({ repo: REPO, steps: [{ spawn: readingWorker({ type: 'general-purpose', steps: [SKILL_READ, ...SOURCES, ...steps] }) }, { bash: appendCommand(FINDINGS) }] }));
