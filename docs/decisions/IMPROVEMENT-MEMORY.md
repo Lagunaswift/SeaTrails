@@ -237,6 +237,14 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Evaluated on: `check-consistency.mjs` section 13, run in those three states.
 - Model: claude-fable-5-2.
 
+**A5. A mutation check deletes each refusal in turn**
+- When: 2026-12-01, branch `hooks-audit-run`. Written before `mutate-gate.mjs` or its self-test exists.
+- Why: A1's claim, "weakening the harness flips a test", has been checked by hand for two rules (P03 A2, P14 A2) and for nothing else. A3 left the sweep open. The two rules were found by reading case names, which is not a method.
+- Expected: a tool that copies `scripts/` to a temporary directory, removes one refusal from `audit-check.mjs` or `observation.mjs`, runs the suites that exercise that file and reports a mutant no suite notices. Two units are needed. Removing a whole check function finds `checkPostVerification` at `4abe977`. It cannot find the reasoning-note rule, which is one `fail(` line inside `checkSeverityVerification`; a second unit, each failure site, finds that one. At HEAD both are killed by the cases P03 A2 and P14 A2 added.
+- Expected at HEAD beyond those two: survivors exist, of three kinds. Rules with no case. Rules whose every rejected input another check also rejects, so no exit code moves (the untraceable-finding failure in the reconciliation check is predicted to be one: the arithmetic rejects the same inputs). Refusals that cannot be reached. A guess made before any run: between 20 and 50 survivors among roughly 230 mutants, most of them shape checks in `checkSchema` and `readReport`, argument errors in `parseArgs`, and refusals in the recorder side of `observation.mjs` that the gate suites reach only through the tool's happy path.
+- Expected cost: `run-tests.mjs` takes 9 s here, `test-observation.mjs` 16 s with a browser library present, `test-assurance.mjs` under 1 s. A killed mutant costs part of one suite; a survivor costs all three. The serial sweep is predicted at 20 to 40 minutes, which is too slow for every push unless run in parallel. No time limit is set from this guess.
+- Expected of the tool's own checks, written first: on a scratch gate with one planted failure site that no case reaches, the tool exits 1 and names it; with that site recorded, with a kind and a reason, it exits 0; with the site recorded and then locked by a case, it exits 1 because the record is stale; when the suites fail on the unchanged copy it exits 2 and never reports a clean result. Each of these fails before the tool exists.
+
 ### P10. Report prose that disagrees with the gated data
 
 **A1. Report rendered from gated data**
