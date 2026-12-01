@@ -947,13 +947,14 @@ function placeMatcher({ cwd, zone, exists = () => false, strict = false }) {
   return m;
 }
 
-// Whether a command is the suite's renderer. The file name is not enough: a script of that
-// name anywhere else is not the renderer. The name at the suite's path is trusted, not the bytes.
+// Whether a command is the suite's renderer: `node <path> …`, the script first. An option
+// before the script can run other code (--eval=…, --require), so a command with one is not
+// read as the renderer. The file name is not enough either: a script of that name anywhere
+// else is not the renderer. The name at the suite's path is trusted, not the bytes.
 function rendererIn(argv) {
-  if (!argv || !argv.length || basename(argv[0]) !== 'node') return null;
-  const args = argv.slice(1);
-  const script = args.find((a) => !a.startsWith('-'));
-  if (!script || basename(script) !== 'render-report.mjs' || args.some((a) => /^(-e|--eval|-p|--print)$/.test(a))) return null;
+  if (!argv || argv.length < 2 || basename(argv[0]) !== 'node') return null;
+  const script = argv[1];
+  if (script.startsWith('-') || basename(script) !== 'render-report.mjs') return null;
   return script.split('/').slice(-3).join('/') === 'production-audit/scripts/render-report.mjs' ? 'renderer' : 'same-name';
 }
 

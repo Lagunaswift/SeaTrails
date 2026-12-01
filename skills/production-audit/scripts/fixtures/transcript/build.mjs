@@ -130,6 +130,7 @@ export const readingWorker = (over = {}) => lensWorker({ prompt: SKILL_PROMPT, s
 //   { edit: path, old, new, refused }       { read: path }       { raw: record }       { tool: name, input }
 //   { read: path, text, offset, limit }     a Read whose result is the numbered lines the host returns for `text`
 //   { read: path, refused: message }        a Read the host refused        { read: path, result: text }  any other result
+//   { read: path, pending: true }           a Read with no result recorded: the session was cut off
 // spec.repo is the audited repository: an object of relative path to file text, written under repo/.
 // Returns a Map of relative path to file text.
 export function build(spec) {
@@ -195,6 +196,7 @@ export function build(spec) {
     }
     if (step.read) {
       const use = t.use('Read', { file_path: step.read, ...(step.offset != null ? { offset: step.offset } : {}), ...(step.limit != null ? { limit: step.limit } : {}) });
+      if (step.pending) return null;
       if (step.refused) return t.result(use, step.refused, { is_error: true });
       if (step.result != null) return t.result(use, step.result);
       if (step.text != null) return t.result(use, numbered(step.text, step.offset, step.limit));
