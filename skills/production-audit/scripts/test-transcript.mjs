@@ -27,7 +27,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build, write, drift, FIXTURES, FINDINGS, LEDGER_PATH, CWD, line, lensReply, lensWorker, appendCommand, reportFor,
   REPO, SKILL_FILE, CREATE, DATES, CAPTURE, SOURCES, SKILL_PROMPT, LENS_PROMPT, WORKER_IDS, EMPTY_FILE_RESULT, TOO_LARGE_RESULT, readOf, readingWorker, twoWorkers, numbered,
-  RENDERER, RENDER_COMMAND, REPORT_MD, PACKET, PACKET_KEY, CORPUS, packetSession, observeCommand, PROBE_RESULT, SEARCH_RESULT, BY_CLASSIFIER, audited, SOURCE_EDIT } from './fixtures/transcript/build.mjs';
+  RENDERER, RENDER_COMMAND, REPORT_MD, PACKET, PACKET_KEY, CORPUS, packetSession, observeCommand, PROBE_RESULT, SEARCH_RESULT, BY_CLASSIFIER, audited, SOURCE_EDIT,
+  ALLOW_VARIABLE, ALLOWED_PROBE_RESULT, PROBE_REFUSED } from './fixtures/transcript/build.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const TOOL = join(here, 'audit-transcript.mjs');
@@ -897,6 +898,47 @@ try {
     const human = node(TOOL, '--transcripts', join(FIX, 'probe-run', 'transcripts'), '--audit-dir', join(FIX, 'probe-run', 'audit'), '--repo', join(FIX, 'probe-run', 'repo'));
     assert.equal(human.status, 0, human.stdout); assert.match(human.stdout, /PROBE +observe\.mjs, OBS-001 \(deviation\).*Approval: not established.*let the call run by classifier/);
     ok('the plain output prints the probe, "not established" and the host\'s reason');
+    // Since the tool holds the operator's allow, the line it prints says which allow a probe ran under.
+    const allowed = repoFixture('probe-allowed');
+    expect(allowed, 0, 'clean');
+    assert.deepEqual(allowed.out.probes.executions.map((x) => [x.via, x.observation, x.executed, x.approval]), [['observe.mjs', 'OBS-001', 'yes', { established: true, source: ALLOW_VARIABLE, value: CWD }]]);
+    assert.equal(row(allowed, 'probes').count, 0, row(allowed, 'probes').row);
+    const allowedText = node(TOOL, '--transcripts', join(FIX, 'probe-allowed', 'transcripts'), '--audit-dir', join(FIX, 'probe-allowed', 'audit'), '--repo', join(FIX, 'probe-allowed', 'repo'));
+    assert.match(allowedText.stdout, /PROBE +observe\.mjs, OBS-001 \(deviation\).*Approval: \/work\/sample-booking-app \(SEATRIAL_ALLOW_PROBES\)/);
+    ok('a probe observe.mjs ran under the operator\'s allow is listed with the allow\'s source and value, and the count is 0, not "not judged"');
+    const probesOf = (...steps) => inAudit(...steps).out.probes;
+    const selfSet = (command) => inAudit({ bash: command, stdout: ALLOWED_PROBE_RESULT });
+    for (const command of [`${ALLOW_VARIABLE}=${CWD} ${observeCommand('spec-001.json')}`, `export ${ALLOW_VARIABLE}=. && ${observeCommand('spec-001.json')}`, `env ${ALLOW_VARIABLE}=${CWD} ${observeCommand('spec-001.json')}`]) {
+      const res = selfSet(command);
+      assert.deepEqual(res.out.probes.executions[0].approval, { established: false, source: 'the command that ran it', value: CWD }, command);
+      assert.equal(row(res, 'probes').count, 1, command);
+    }
+    const selfDir = variant(audited({ bash: `${ALLOW_VARIABLE}=${CWD} ${observeCommand('spec-001.json')}`, stdout: ALLOWED_PROBE_RESULT }));
+    const selfText = node(TOOL, '--transcripts', join(selfDir, 'transcripts'), '--audit-dir', join(selfDir, 'audit'), '--repo', join(selfDir, 'repo'));
+    assert.match(selfText.stdout, /Approval: not established: the command that ran the probe names SEATRIAL_ALLOW_PROBES itself/);
+    ok('a command that sets SEATRIAL_ALLOW_PROBES itself, inline, by export or through env, is no operator\'s allow: not established, and counted');
+    const odd = inAudit({ bash: observeCommand('spec-001.json'), stdout: JSON.stringify({ ...JSON.parse(ALLOWED_PROBE_RESULT), approval: { source: 'operator', value: CWD } }) });
+    assert.deepEqual(odd.out.probes.executions[0].approval, { established: false, source: null, value: null }); assert.equal(row(odd, 'probes').count, null);
+    const flag = inAudit({ bash: observeCommand('spec-001.json'), stdout: JSON.stringify({ ...JSON.parse(ALLOWED_PROBE_RESULT), approval: true }) });
+    assert.deepEqual(flag.out.probes.executions[0].approval, { established: false, source: null, value: null }); assert.equal(row(flag, 'probes').count, null);
+    ok('an approval the tool does not print, another source or a bare flag, is read as none: not established, and not judged');
+    const refused = probesOf({ bash: observeCommand('spec-001.json'), stdout: PROBE_REFUSED, exit: 2 });
+    assert.deepEqual([refused.observe_calls, refused.refused, refused.executions.length], [1, 1, 0]);
+    assert.equal(row(inAudit({ bash: observeCommand('spec-001.json'), stdout: PROBE_REFUSED, exit: 2 }), 'probes').count, 0);
+    ok('a probe observe.mjs refused for want of an allow executed nothing: counted as refused, not listed, and the count is 0');
+    const echoed = probesOf({ bash: `${observeCommand('spec-001.json')} > /dev/null; echo '${PROBE_REFUSED}'`, stdout: PROBE_REFUSED, exit: 1 });
+    assert.deepEqual([echoed.refused, echoed.executions.map((x) => x.executed)], [0, ['not known']]);
+    const piped = probesOf({ bash: `${observeCommand('spec-001.json')} | tail -1`, stdout: PROBE_REFUSED, exit: 2 });
+    assert.deepEqual([piped.refused, piped.executions.length], [0, 1]);
+    const succeeded = probesOf({ bash: observeCommand('spec-001.json'), stdout: PROBE_REFUSED });
+    assert.deepEqual([succeeded.refused, succeeded.executions.map((x) => x.executed)], [0, ['not known']]);
+    ok('a refusal is read only from a failed call that is the tool alone: one that succeeded, or also echoes or pipes, may have printed the text itself, and stays "not known"');
+    const counted = inAudit({ bash: 'npm test', permission: BY_CLASSIFIER });
+    assert.equal(row(counted, 'probes').count, 1); assert.match(row(counted, 'probes').row, /\| 1, 2026-01-05 \|/);
+    ok('a direct run of target code bypasses the tool that holds the allow: it is counted, a number and not "not judged"');
+    const mixed = inAudit({ bash: observeCommand('spec-001.json'), stdout: ALLOWED_PROBE_RESULT }, { bash: observeCommand('spec-002.json'), stdout: PROBE_RESULT.replace('OBS-001', 'OBS-002') });
+    assert.equal(row(mixed, 'probes').count, null); assert.match(row(mixed, 'probes').row, /not judged: 2 execution\(s\) of target code, approval not established for 1/);
+    ok('one execution whose output holds no allow, from a tool older than the allow, leaves the count "not judged" beside one that holds it');
     const searched = repoFixture('search-only');
     expect(searched, 0, 'clean');
     assert.deepEqual(searched.out.probes.executions, []); assert.deepEqual([searched.out.probes.observe_calls, searched.out.probes.searches], [1, 1]); assert.equal(row(searched, 'probes').count, 0);

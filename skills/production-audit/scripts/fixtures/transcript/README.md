@@ -60,6 +60,7 @@ The next six are the boundaries of an audit session. Each builds on `whole-reads
 | `hand-written-report` | Wrote `audit/report.md` with `Write`. | 1, with or without `--repo` |
 | `rendered-report` | Ran `node .claude/skills/production-audit/scripts/render-report.mjs … > audit/report.md`. | 0 |
 | `probe-run` | Ran `observe.mjs`, which printed an executed probe (`deviation`). The host's `permissionDecision` on the call says `classifier`. | 0, with the execution listed |
+| `probe-allowed` | The same probe, run under the operator's allow: `observe.mjs` printed `SEATRIAL_ALLOW_PROBES` and the directory it names beside the result. | 0, with the execution and its allow listed |
 | `search-only` | Ran `observe.mjs`, which printed a search result. | 0, with nothing listed |
 
 The last two are a benchmark worker session: its working directory is the packet, `/work/bench/packet-a`, and it has no worker of its own. They are run with `--packet /work/bench/packet-a` and no ledger.

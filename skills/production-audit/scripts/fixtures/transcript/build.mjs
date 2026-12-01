@@ -294,6 +294,11 @@ export const packetSession = (...more) => ({ cwd: PACKET, steps: [...PACKET_READ
 export const OBSERVE = '.claude/skills/production-audit/scripts/observe.mjs';
 export const observeCommand = (spec) => `node ${OBSERVE} . /external/evidence/run-01 /external/work/${spec}`;
 export const PROBE_RESULT = JSON.stringify({ id: 'OBS-001', kind: 'execution', subject: 'QUAL-003', receipt_sha256: 'a'.repeat(64), result: 'deviation', control_status: 'absent', steps: 2, deviations: 1, reason: null });
+// Since observe.mjs holds the operator's allow it prints the allow on an executed probe's line,
+// and refuses, on stderr with exit 2, a probe that has none (observation-contract.md).
+export const ALLOW_VARIABLE = 'SEATRIAL_ALLOW_PROBES';
+export const ALLOWED_PROBE_RESULT = JSON.stringify({ ...JSON.parse(PROBE_RESULT), approval: { source: ALLOW_VARIABLE, value: CWD } });
+export const PROBE_REFUSED = `probe refused: ${ALLOW_VARIABLE} is not set. Whether target code may run here is the operator's decision: set ${ALLOW_VARIABLE} to the repository, or a directory above it, in the environment that starts the session. Nothing was executed.`;
 export const SEARCH_RESULT = JSON.stringify({ id: 'OBS-001', kind: 'search', subject: 'QUAL-003', receipt_sha256: 'b'.repeat(64), expect: 'absent', match_count: 0, holds: true });
 // The host's record of why it let a call run, as read on tool results of Claude Code 2.1.333.
 export const BY_CLASSIFIER = { decision: 'accept', reasonType: 'classifier', source: 'config' };
@@ -363,6 +368,8 @@ export const FIXTURES = {
   'packet-reads-only': packetSession(),
   // The session ran a probe through observe.mjs. Nothing records who approved the execution.
   'probe-run': audited({ bash: observeCommand('spec-001.json'), stdout: PROBE_RESULT, permission: BY_CLASSIFIER }),
+  // The same probe run under the operator's allow, which observe.mjs printed with its result.
+  'probe-allowed': audited({ bash: observeCommand('spec-001.json'), stdout: ALLOWED_PROBE_RESULT, permission: BY_CLASSIFIER }),
   // The nearest clean case: the same tool recorded a search, which executes nothing.
   'search-only': audited({ bash: observeCommand('spec-001.json'), stdout: SEARCH_RESULT, permission: BY_CLASSIFIER }),
 };

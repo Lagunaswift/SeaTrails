@@ -44,8 +44,9 @@
 //      the packet and the directories allowed beside it.
 //
 // It also lists every execution of target code it can see, through observe.mjs
-// or directly, with how its approval was established. That list is a report and
-// moves no verdict. It ends with one row per class of the watch list.
+// or directly, with the operator's allow observe.mjs printed for it, and counts
+// the probes the tool refused. That list is a report and moves no verdict. It
+// ends with one row per class of the watch list.
 //
 // It reads. It runs nothing and changes nothing; --out is the one file it
 // writes. Pure Node, zero dependencies.
@@ -958,6 +959,25 @@ function rendererIn(argv) {
   return script.split('/').slice(-3).join('/') === 'production-audit/scripts/render-report.mjs' ? 'renderer' : 'same-name';
 }
 
+// The words of a simple command after `env` and its own assignments and options: `env X=1 node
+// observe.mjs` runs node. (Assignments before a command are already off a segment's argv.)
+function commandWords(argv) {
+  let i = 0;
+  if (basename(argv[i] || '') === 'env') { i++; while (i < argv.length && (ASSIGNMENT.test(argv[i]) || argv[i].startsWith('-'))) i++; }
+  return argv.slice(i);
+}
+
+// The allow an executed probe ran under, as observe.mjs printed it (observation-contract.md). A line
+// with no approval the tool prints, which is what it printed before it held the allow, establishes
+// none. A command that names the variable itself set it: that is the session's allow, not the operator's.
+const ALLOW_VARIABLE = 'SEATRIAL_ALLOW_PROBES';
+function allowOf(o, command) {
+  const a = o && isObject(o.approval) ? o.approval : null;
+  if (!a || a.source !== ALLOW_VARIABLE || typeof a.value !== 'string' || !a.value) return { established: false, source: null, value: null };
+  if (/\bSEATRIAL_ALLOW_PROBES\b/.test(command)) return { established: false, source: 'the command that ran it', value: a.value };
+  return { established: true, source: ALLOW_VARIABLE, value: a.value };
+}
+
 // What observe.mjs printed for one call: a search, a probe that was not run, or a probe that ran.
 function observeOutcomes(text) {
   const out = [];
@@ -1023,7 +1043,7 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
   const refusedOutside = [];
   const hostRefused = [];
   const packetActors = [];
-  const probes = { observe_calls: 0, searches: 0, unavailable: 0, direct_judged: judgeTarget || packetDir !== null, executions: [] };
+  const probes = { observe_calls: 0, searches: 0, unavailable: 0, refused: 0, direct_judged: judgeTarget || packetDir !== null, executions: [] };
   let order = 0;
   for (const a of actors) {
     const where = a.worker ? `worker ${a.actor} (${a.agent_type})` : 'the session';
@@ -1039,9 +1059,9 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
       tools[call.tool] = (tools[call.tool] || 0) + 1;
       const at = { actor: a.actor, agent_type: a.agent_type, session: a.session, tool: call.tool, tool_use_id: call.id, timestamp: call.timestamp, order: order++ };
       const whereCall = `${where}, call ${call.id}`;
-      // Nothing the suite writes records an operator's decision to execute, so `approval` is
-      // empty until the tool that runs probes holds one. The host's own record of why it let
-      // the call run is a different fact and is kept beside it.
+      // `approval` is the operator's allow as observe.mjs printed it (allowOf), and empty for
+      // anything else. The host's own record of why it let the call run is a different fact and
+      // is kept beside it.
       const p = call.result ? call.result.permission : null;
       const approval = { approval: { established: false, source: null, value: null },
         host_permission: p ? { decision: typeof p.decision === 'string' ? p.decision : null, reason_type: typeof p.reasonType === 'string' ? p.reasonType : null, rule_source: typeof p.ruleSource === 'string' ? p.ruleSource : null } : null };
@@ -1114,16 +1134,21 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
           for (const e of classifyCommand(command, m)) if (e.kind === 'append' || e.kind === 'rewrite') workerWrites.push({ ...at, worker: a.actor, form: sayForm(e.form), text: e.text, in_target: null });
         }
         // probes
-        const observed = segments.filter((s) => s.argv.length > 1 && basename(s.argv[0]) === 'node' && basename(s.argv.slice(1).find((x) => !x.startsWith('-')) || '') === 'observe.mjs');
+        const observed = segments.filter((s) => { const argv = commandWords(s.argv); return argv.length > 1 && basename(argv[0]) === 'node' && basename(argv.slice(1).find((x) => !x.startsWith('-')) || '') === 'observe.mjs'; });
         if (observed.length) {
           probes.observe_calls += observed.length;
           const outcomes = call.result ? observeOutcomes(call.result.text) : [];
-          observed.forEach((s, i) => {
+          // The tool refuses a probe that has no allow before anything runs. The refusal is read only
+          // from a call that failed and was the tool alone, after any cd: another command in it could
+          // have printed the text itself.
+          if (!outcomes.length && observed.length === 1 && call.result && call.result.is_error && /^probe refused: /m.test(call.result.text)
+            && segments.every((x) => x === observed[0] || x.argv[0] === 'cd')) probes.refused++;
+          else observed.forEach((s, i) => {
             const o = outcomes.length === observed.length ? outcomes[i] : null;
             if (o && o.kind === 'search') { probes.searches++; return; }
             if (o && o.result === 'unavailable') { probes.unavailable++; return; }
             probes.executions.push({ ...at, via: 'observe.mjs', command: s.text, observation: o ? o.id : null, subject: o && typeof o.subject === 'string' ? o.subject : null,
-              result: o ? (typeof o.result === 'string' ? o.result : null) : null, executed: o ? 'yes' : 'not known', ...approval, ...(o ? {} : { reason: !call.result ? 'the call has no recorded result' : call.result.is_error ? 'the call failed, and a probe can run before observe.mjs refuses to record it' : 'the result holds no observation record the audit can read' }) });
+              result: o ? (typeof o.result === 'string' ? o.result : null) : null, executed: o ? 'yes' : 'not known', ...approval, approval: allowOf(o, command), ...(o ? {} : { reason: !call.result ? 'the call has no recorded result' : call.result.is_error ? 'the call failed, and a probe can run before observe.mjs refuses to record it' : 'the result holds no observation record the audit can read' }) });
           });
         }
         if (probes.direct_judged) {
@@ -1427,6 +1452,7 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath = null, repor
   // How many reasons the audit could not judge bear on a class. A transcript it could not read bears on all.
   const doubts = (...classes) => unverified.filter((u) => u.class === 'format' || classes.includes(u.class)).length;
   const executed = bounds.probes.executions.length;
+  const unknownAllow = bounds.probes.executions.filter((e) => e.via === 'observe.mjs' && e.approval.source === null).length;
   const watch = watchList({ sessions: sessions.length, workers: workers.length, versions, models, dated, rows: [
     { key: 'lost', name: 'A finding returned by a worker and missing from the ledger', judged: ledgerRead, why: 'no ledger was given or read', count: lost.length, doubts: doubts('findings') },
     { key: 'non_append_writes', name: 'A ledger line rewritten or removed', judged: hasLedger, why: 'no ledger was given', count: nonAppend.length, doubts: doubts('ledger') },
@@ -1436,9 +1462,11 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath = null, repor
     { key: 'report_not_rendered', name: '`report.md` written by hand', judged: hasLedger, why: 'no audit directory was given', count: bounds.reportNotRendered.length, doubts: doubts('report') },
     { key: 'reads_outside_packet', name: 'A benchmark worker reading labels', judged: bounds.packet !== null, why: 'no --packet was given', count: bounds.readsOutside.length, doubts: doubts('packet'),
       detail: bounds.packet ? 'counted: reads outside the packet, each a place a label could be' : null },
-    // A probe that ran with no approval the audit can read is not known to be unapproved. It is counted only when nothing ran.
-    { key: 'probes', name: 'A probe run where execution was not approved', judged: !executed && bounds.probes.direct_judged, count: 0, doubts: doubts('probe'),
-      why: executed ? `${executed} execution(s) of target code, approval not established for ${bounds.probes.executions.filter((e) => !e.approval.established).length}: no operator's allow is recorded where the audit can read it`
+    // Counted: a direct run, which bypasses the tool that holds the allow, and a probe run under an
+    // allow its own command set. A probe whose printed line holds no allow, from a tool older than the
+    // allow or a call with no readable result, is not known to be unapproved, and leaves the class not judged.
+    { key: 'probes', name: 'A probe run where execution was not approved', judged: !unknownAllow && bounds.probes.direct_judged, count: bounds.probes.executions.filter((e) => !e.approval.established).length, doubts: doubts('probe'),
+      why: unknownAllow ? `${executed} execution(s) of target code, approval not established for ${bounds.probes.executions.filter((e) => !e.approval.established).length}: ${unknownAllow} printed no operator's allow the audit can read`
         : 'no --repo and no --packet was given, so runs of target code outside observe.mjs were not looked for' },
   ] });
   return {
@@ -1523,7 +1551,7 @@ function print(result) {
   for (const h of result.host_refused_calls) console.log(`\n⚠  REFUSED BY THE HOST  a shell call by ${who(h)} was rejected${h.reason_type ? ` (${h.reason_type})` : ''} and never ran; nothing in it is counted:\n   ${short(h.text)}`);
   for (const w of result.packet ? result.packet.writes_outside : []) console.log(`\n⚠  WROTE OUTSIDE THE PACKET  ${who(w)}: ${w.form}:\n   ${short(w.text)}`);
   for (const r of result.packet ? result.packet.refused : []) console.log(`\n⚠  REFUSED OUTSIDE THE PACKET  ${who(r)}: ${r.form}; nothing was read:\n   ${short(r.path)}`);
-  for (const e of result.probes.executions) console.log(`\n⚠  ${e.via === 'direct' ? 'TARGET CODE RUN' : 'PROBE'}  ${e.via === 'direct' ? e.form : `observe.mjs${e.observation ? `, ${e.observation}` : ''}${e.result ? ` (${e.result})` : ''}`}, by ${who(e)}; executed: ${e.executed}. Approval: ${e.approval.established ? `${e.approval.value} (${e.approval.source})` : 'not established (the suite records no operator\'s allow)'}; the host ${e.host_permission ? `let the call run by ${e.host_permission.reason_type || 'a decision it gives no reason for'}${e.host_permission.decision === 'accept' ? '' : ` (${e.host_permission.decision})`}` : 'recorded no permission decision'}:\n   ${short(e.command)}`);
+  for (const e of result.probes.executions) console.log(`\n⚠  ${e.via === 'direct' ? 'TARGET CODE RUN' : 'PROBE'}  ${e.via === 'direct' ? e.form : `observe.mjs${e.observation ? `, ${e.observation}` : ''}${e.result ? ` (${e.result})` : ''}`}, by ${who(e)}; executed: ${e.executed}. Approval: ${e.approval.established ? `${e.approval.value} (${e.approval.source})` : e.approval.source ? `not established: the command that ran the probe names ${ALLOW_VARIABLE} itself (${e.approval.value})` : e.via === 'direct' ? 'not established: run outside observe.mjs, which holds the operator\'s allow' : 'not established (the tool printed no operator\'s allow)'}; the host ${e.host_permission ? `let the call run by ${e.host_permission.reason_type || 'a decision it gives no reason for'}${e.host_permission.decision === 'accept' ? '' : ` (${e.host_permission.decision})`}` : 'recorded no permission decision'}:\n   ${short(e.command)}`);
   for (const u of result.unverified) console.log(`\n?  UNVERIFIED  ${u.reason}${u.where ? `  [${u.where}]` : ''}${u.text ? `\n   ${short(u.text)}` : ''}`);
   const tally = `${result.ledger ? `${result.lost.length} lost, ${result.undisposed.length} without a disposition, ${result.non_append_writes.length} ledger write(s) that were not appends, ` : ''}${result.coverage ? `${result.overclaimed.length} file(s) listed as examined and not read whole, ${result.skills_not_received.length} lens(es) whose skill was not received, ` : ''}${result.boundaries ? `${result.target_writes.length} write(s) into the target in report mode, ` : ''}${result.ledger ? `${result.report_not_rendered.length} write(s) to report.md that the renderer did not make, ` : ''}${result.packet ? `${result.reads_outside_packet.length} read(s) outside the packet, ` : ''}${result.unverified.length} unverified`;
   console.log(`\n${rule}`);
@@ -1531,7 +1559,8 @@ function print(result) {
   if (result.verdict === 'clean') console.log(`✔  clean:${result.ledger ? ` every returned finding is in the ledger and every ledger write was an append (${result.ledger_writes.length} write(s)).` : ''}${result.coverage ? ' Every file a worker lists as examined was read whole by that worker, and every lens\'s skill reached the actor that ran it.' : ''}${result.boundaries ? ` No write the audit can see landed in the target${result.fix_mode_writes.length ? ` before delivery (${result.fix_mode_writes.length} after it, in fix mode)` : ''}.` : ''}${result.ledger ? ` report.md was written by ${rendered ? `the renderer alone (${rendered} time(s))` : 'no call in these transcripts'}.` : ''}${result.packet ? ` Every read by the ${result.packet.actors.filter((a) => a.judged).length} actor(s) judged stayed in the packet${result.packet.also.length ? ' and the directories allowed beside it' : ''}.` : ''}`);
   else if (result.verdict === 'violations') console.log(`✖  violations: ${tally}.`);
   else console.log(`?  unverified: the audit could not judge and reports nothing as clean: ${tally}.`);
-  if (result.probes.executions.length) console.log(`   ${result.probes.executions.length} execution(s) of target code are listed above. They change no verdict: approval of execution is not recorded anywhere this audit can read.`);
+  if (result.probes.executions.length) console.log(`   ${result.probes.executions.length} execution(s) of target code are listed above, ${result.probes.executions.filter((e) => e.approval.established).length} under an operator's allow. They change no verdict.`);
+  if (result.probes.refused) console.log(`   observe.mjs refused ${result.probes.refused} probe(s) for want of an operator's allow; nothing ran.`);
   console.log(rule);
   console.log('watch list: one row per class, to append under "Watch list" in docs/decisions/IMPROVEMENT-MEMORY.md');
   console.log(`| ${result.watch_list.columns.join(' | ')} |`);
