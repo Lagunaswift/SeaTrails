@@ -462,8 +462,15 @@ console.log('1 self-check passed');
   check('No-record: in the middle of a sentence does not count FAILS', () => {
     fails(judge(change(NOTE, { record: false }), { body: 'I thought about adding No-record: but did not.\n' }), 'C3');
   });
-  check('No-record: with a reason in a commit message PASSES', () => {
-    clean(judge(change(NOTE, { record: false, message: 'Fix a typo in a reference\n\nNo-record: wording only\n' })));
+  check('No-record: with a reason as a commit trailer PASSES', () => {
+    clean(judge(change(NOTE, { record: false, message: 'Fix a typo in a reference\n\nNo-record: wording only\nCo-Authored-By: Someone <someone@example.invalid>\n' })));
+  });
+  check('a wrapped sentence in a commit message that starts a line with No-record: is prose, not a declaration FAILS', () => {
+    const message = 'Add the rule\n\nA change under the orchestrator touches the handover, or carries\nNo-record: with a reason, in the pull request body.\n\nCo-Authored-By: Someone <someone@example.invalid>\n';
+    fails(judge(change(NOTE, { record: false, message })), 'C3');
+  });
+  check('Case-change: as a commit trailer excuses the case it names PASSES', () => {
+    clean(judge(change(ssuite(without(BASE_CASES, HIGH)), { message: `Drop a case\n\nCase-change: ${HIGH.name}\n` })));
   });
   check('--history flags the commit with no record and not the one whose message says why', () => {
     const dir = fresh();

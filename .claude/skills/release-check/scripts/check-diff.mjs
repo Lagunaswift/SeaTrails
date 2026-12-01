@@ -76,8 +76,10 @@
 //
 // THE TWO DECLARATIONS
 //
-// A line of the pull request body (SEATRIAL_PR_BODY) or of a commit message in
-// the range, on its own line, optionally as a list item:
+// A line of the pull request body (SEATRIAL_PR_BODY), on its own line and
+// optionally a list item, or a trailer of a commit message in the range, beside
+// Co-Authored-By. Only trailers are read from a commit message: its prose is
+// wrapped, and a wrapped sentence can start a line with either word.
 //
 //   Case-change: <name>    excuses one B1 or C1 failure, named exactly as the
 //                          failure prints it. A case is named by its full name.
@@ -128,7 +130,7 @@
 // A direct push to the default branch is not judged at all.
 //
 // --history applies C3 to each commit that is not a merge, against its parent,
-// with the commit's message as the only declaration. --first-parent judges each
+// with the commit's trailers as the only declaration. --first-parent judges each
 // step of the first-parent line instead, so a merged pull request is one diff.
 // It exits 1 when it flags a commit.
 //
@@ -218,6 +220,8 @@ function writeEntry(dest, path, { mode, sha }) {
   else { writeFileSync(out, blob(sha)); if (mode === '100755') chmodSync(out, 0o755); }
 }
 const names = (args) => git(args).stdout.split('\0').filter(Boolean);
+// The two declarations as git reads them from the trailer block of each commit.
+const trailers = (range) => git(['log', '--format=%(trailers:key=Case-change,key=No-record,unfold)', ...range]).stdout;
 
 // ---- declarations ---------------------------------------------------------------
 function declarations(text) {
@@ -259,8 +263,7 @@ function history() {
     const paths = parent
       ? names(['diff', '--name-only', '-z', '--no-renames', parent, c])
       : names(['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '-z', c]);
-    const message = git(opts.firstParent && parent ? ['log', '--format=%B', `${parent}..${c}`] : ['log', '-1', '--format=%B', c]).stdout;
-    const verdict = judgeRecord(paths, declarations(message));
+    const verdict = judgeRecord(paths, declarations(trailers(opts.firstParent && parent ? [`${parent}..${c}`] : ['-1', c])));
     if (verdict.status === 'not applicable') continue;
     touching++;
     if (verdict.no_record) declared++;
@@ -321,7 +324,7 @@ function compare() {
 
   const changed = names(['diff', '--name-only', '-z', '--no-renames', base, head]);
   const body = String(process.env.SEATRIAL_PR_BODY || '');
-  const messages = base === head ? '' : git(['log', '--format=%B', `${base}..${head}`]).stdout;
+  const messages = base === head ? '' : trailers([`${base}..${head}`]);
   const declared = declarations(`${body}\n${messages}`);
   const used = new Set();
   const excuse = (name) => { if (declared.caseChange.has(name)) { used.add(declared.caseChange.get(name)); return true; } return false; };
