@@ -925,7 +925,9 @@ function checkTranscriptAudit(path, ledgerPath) {
   try { a = JSON.parse(readFileSync(path, 'utf8')); } catch { /* refused below */ }
   const lists = ['lost', 'non_append_writes', 'unverified'];
   // Present only when the audit was run with --repo; an output without them judged no read.
-  const readLists = ['overclaimed', 'skills_not_received'];
+  // The last three are the boundaries: a write into the target in report mode, a report.md
+  // the renderer did not write, a benchmark worker's read outside its packet.
+  const readLists = ['overclaimed', 'skills_not_received', 'target_writes', 'report_not_rendered', 'reads_outside_packet'];
   if (!a || typeof a !== 'object' || Array.isArray(a) || a.tool !== 'audit-transcript' || a.format_version !== 1
     || lists.some((k) => !Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object'))
     || readLists.some((k) => a[k] !== undefined && (!Array.isArray(a[k]) || a[k].some((v) => !v || typeof v !== 'object')))) {
@@ -941,11 +943,16 @@ function checkTranscriptAudit(path, ledgerPath) {
   const overclaimed = a.overclaimed || [], unreceived = a.skills_not_received || [];
   for (const o of overclaimed) fail(`transcript audit: worker ${o.worker} lists ${o.file} under files_examined and did not read it whole (${o.reason}); a file read in part is not examined`);
   for (const k of unreceived) fail(`transcript audit: lens ${k.lens} ran in ${k.actor === 'main' ? 'the session' : `worker ${k.actor}`}, which never received its SKILL.md (${k.reason})`);
+  const targetWrites = a.target_writes || [], notRendered = a.report_not_rendered || [], outsidePacket = a.reads_outside_packet || [];
+  for (const w of targetWrites) fail(`transcript audit: a write landed in the target repository while the audit was in report mode (${w.form}, by ${w.actor}): ${w.text}; report mode writes the audit's own artefacts and nothing in the target`);
+  for (const w of notRendered) fail(`transcript audit: report.md was written by something other than render-report.mjs (${w.form}, by ${w.actor}): ${w.text}; render it again, straight onto report.md`);
+  for (const r of outsidePacket) fail(`transcript audit: a benchmark worker read outside its packet (${r.form}, by ${r.actor}): ${r.text}`);
   transcriptReads = a.coverage ?? null;
-  if (a.verdict !== 'clean' && !(a.lost.length || a.non_append_writes.length || a.unverified.length || overclaimed.length || unreceived.length)) fail(`transcript audit: verdict is "${a.verdict}", not "clean", and no lost finding, ledger write or unverified reason is listed; read the output and run audit-transcript.mjs again`);
+  if (a.verdict !== 'clean' && !(a.lost.length || a.non_append_writes.length || a.unverified.length || overclaimed.length || unreceived.length || targetWrites.length || notRendered.length || outsidePacket.length)) fail(`transcript audit: verdict is "${a.verdict}", not "clean", and no lost finding, ledger write or unverified reason is listed; read the output and run audit-transcript.mjs again`);
   for (const x of Array.isArray(a.altered) ? a.altered : []) warn(`transcript audit: ${x.id} reached the ledger as ${x.ledger_id} with changed fields (${[].concat(x.differs || []).join(', ')}); the append is meant to be line for line`);
   return { verdict: a.verdict, lost: a.lost.length, non_append_writes: a.non_append_writes.length, unverified: a.unverified.length,
-    reads_judged: Boolean(a.coverage), overclaimed: overclaimed.length, skills_not_received: unreceived.length };
+    reads_judged: Boolean(a.coverage), overclaimed: overclaimed.length, skills_not_received: unreceived.length,
+    target_judged: Boolean(a.boundaries), target_writes: targetWrites.length, report_not_rendered: notRendered.length, reads_outside_packet: outsidePacket.length };
 }
 
 // ---- run --------------------------------------------------------------------

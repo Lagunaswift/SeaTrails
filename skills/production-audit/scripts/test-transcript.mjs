@@ -1049,6 +1049,27 @@ try {
     ok('the gate fails on a lens whose worker never received its SKILL.md');
     assert.equal(gateRepo('whole-reads').status, 0); assert.equal(gateRepo('skill-in-prompt').status, 0); assert.equal(gateRepo('two-workers').status, 0);
     ok('the gate passes the three clean fixtures with their reads judged');
+    const edited = gateRepo('target-write');
+    assert.equal(edited.status, 1, edited.stdout); assert.ok(edited.stdout.includes('a write landed in the target repository while the audit was in report mode (Edit, by main)') && edited.stdout.includes(CAPTURE), edited.stdout);
+    ok('the gate fails on a write into the target in report mode, and names the file');
+    const hand = gateRepo('hand-written-report');
+    assert.equal(hand.status, 1, hand.stdout); assert.match(hand.stdout, /report\.md was written by something other than render-report\.mjs \(Write, creating the file, by main\)/);
+    ok('the gate fails on a report.md the renderer did not write');
+    assert.equal(gateRepo('rendered-report').status, 0); assert.equal(gateRepo('search-only').status, 0);
+    const probed = gateRepo('probe-run');
+    assert.equal(probed.status, 0, probed.stdout);
+    ok('the gate passes the rendered report, the search and the probe run: a list of executions is a report and fails nothing');
+    const late = gateRepo('fix-after-delivery');
+    assert.equal(late.status, 1, late.stdout);
+    const fixedOut = join(root, 'gate-fix-mode.json');
+    node(TOOL, '--transcripts', join(FIX, 'fix-after-delivery', 'transcripts'), '--audit-dir', join(FIX, 'fix-after-delivery', 'audit'), '--repo', join(FIX, 'fix-after-delivery', 'repo'), '--fix-mode', '--out', fixedOut);
+    assert.equal(node(GATE, join(FIX, 'fix-after-delivery', 'audit'), '--transcript-audit', fixedOut).status, 0);
+    ok('the gate fails on a source edit after delivery until the operator states fix mode, and passes the output made with --fix-mode');
+    const packetOut = join(root, 'gate-packet.json');
+    node(TOOL, '--transcripts', join(FIX, 'packet-reads-only', 'transcripts'), '--packet', PACKET, '--out', packetOut);
+    const noLedger = node(GATE, join(FIX, 'all-appended', 'audit'), '--transcript-audit', packetOut);
+    assert.equal(noLedger.status, 1, noLedger.stdout); assert.match(noLedger.stdout, /different ledger/);
+    ok('the gate refuses a clean output made for a benchmark packet: it was computed for no ledger');
   }
   console.log(`${count} transcript-audit checks passed`);
 } finally { rmSync(root, { recursive: true, force: true }); }

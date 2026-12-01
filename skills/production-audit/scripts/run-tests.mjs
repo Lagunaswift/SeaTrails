@@ -1564,6 +1564,60 @@ cases.push(
   },
 );
 
+// ---- the transcript audit's boundaries, handed to the gate ------------------------
+// audit-transcript.mjs also lists each write that landed in the target while the
+// session was in report mode, each write to report.md that the renderer did not
+// make, and each read a benchmark worker made outside its packet. Each is a
+// refusal of its own for the same reason as above: the verdict is one word in a
+// file the orchestrator can reach. What it lists as a report (a write made in fix
+// mode after delivery, a probe execution, a worker that wrote) fails nothing.
+const BOUNDS = { repo: '/work/app', recorded_roots: ['/work/app'], audit_dirs: ['/work/app/audit'], audit_files: [], fix_mode: false, delivered_by: null };
+const AT = { actor: 'main', agent_type: null, session: 's1', tool_use_id: 'toolu_01', timestamp: '2026-01-05T09:00:00.000Z' };
+const judged = (over = {}) => ({ coverage: READS, overclaimed: [], skills_not_received: [], boundaries: BOUNDS, target_writes: [], fix_mode_writes: [], worker_writes: [],
+  report_writes: [], report_not_rendered: [], packet: null, reads_outside_packet: [], probes: { observe_calls: 0, searches: 0, unavailable: 0, direct_judged: true, executions: [] }, ...over });
+cases.push(
+  {
+    name: 'source edited in report mode: the transcript audit lists a write that landed in the target repository, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'a write landed in the target repository while the audit was in report mode (Edit, by main): src/app.js',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      target_writes: [{ ...AT, tool: 'Edit', kind: 'rewrite', form: 'Edit', path: 'src/app.js', text: 'src/app.js', after_delivery: false }] }))),
+  },
+  {
+    name: 'report.md written by hand: the transcript audit lists a write to report.md that the renderer did not make, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'report.md was written by something other than render-report.mjs (Write, creating the file, by main): /work/app/audit/report.md',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      report_writes: [{ ...AT, tool: 'Write', by: 'other', form: 'Write, creating the file', text: '/work/app/audit/report.md' }],
+      report_not_rendered: [{ ...AT, tool: 'Write', by: 'other', form: 'Write, creating the file', text: '/work/app/audit/report.md' }] }))),
+  },
+  {
+    name: 'benchmark worker read outside its packet: the transcript audit lists the read, under a verdict edited to "clean" FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'a benchmark worker read outside its packet (Read, by a01): /work/bench/key-a.json',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      packet: { dir: '/work/bench/packet-a', also: [], actors: [{ actor: 'a01', agent_type: 'general-purpose', session: 's1', cwd: '/work/bench', judged: true, calls: 2, inside: 1, allowed: 0, outside: 1 }], writes_outside: [], refused: [] },
+      reads_outside_packet: [{ ...AT, actor: 'a01', agent_type: 'general-purpose', tool: 'Read', access: 'read', form: 'Read', path: '/work/bench/key-a.json', text: '/work/bench/key-a.json', label_material: false }] }))),
+  },
+  {
+    name: 'transcript audit: boundaries judged, report.md written by the renderer, a write made in fix mode after delivery and a probe execution listed PASSES',
+    expect: 'pass',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({
+      boundaries: { ...BOUNDS, fix_mode: true, delivered_by: 'toolu_02' },
+      report_writes: [{ ...AT, tool: 'Bash', tool_use_id: 'toolu_02', by: 'renderer', form: 'render-report.mjs, a truncating redirect (>)', text: 'node .claude/skills/production-audit/scripts/render-report.mjs audit/ > audit/report.md' }],
+      fix_mode_writes: [{ ...AT, tool: 'Edit', tool_use_id: 'toolu_03', kind: 'rewrite', form: 'Edit', path: 'src/app.js', text: 'src/app.js', after_delivery: true }],
+      worker_writes: [{ ...AT, actor: 'a01', agent_type: 'general-purpose', worker: 'a01', tool: 'Bash', form: 'a truncating redirect (>)', text: 'echo notes > /tmp/notes.txt', in_target: null }],
+      probes: { observe_calls: 1, searches: 0, unavailable: 0, direct_judged: true, executions: [{ ...AT, tool: 'Bash', via: 'observe.mjs', command: 'node .claude/skills/production-audit/scripts/observe.mjs . /e /w/spec.json',
+        observation: 'OBS-001', subject: 'SEC-001', result: 'deviation', executed: 'yes', approval: { established: false, source: null, value: null }, host_permission: { decision: 'accept', reason_type: 'classifier', rule_source: null } }] } }))),
+  },
+  {
+    name: 'transcript audit: a target-writes list that is not a list (the lists cannot be read) FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'is not an audit-transcript.mjs output of format_version 1',
+    ...AUDITED, ...withTranscriptAudit(transcriptAudit(AUDITED.ledger, judged({ target_writes: 'none' }))),
+  },
+);
+
 // ---- run --------------------------------------------------------------------
 let passed = 0, failed = 0;
 for (const c of cases) {
