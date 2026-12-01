@@ -34,6 +34,7 @@
 
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import nodeModule from 'node:module';
 import process from 'node:process';
 
 const ROOT = process.cwd();
@@ -189,20 +190,43 @@ if (atomic) {
   if (Number(atomic[1]) !== expected) fail(`running-the-lenses.md says "${atomic[1]} atomic lenses"; harness set implies ${expected} (${harnessLenses.length} minus the ${SYNTHESIS.size} synthesis lenses)`);
 } else warn('running-the-lenses.md no longer states an atomic-lens count (anchor gone; update this script if intentional)');
 
-// ---- 7. every skill has frontmatter; name matches directory -----------------
-for (const dir of skillDirs) {
-  const p = join(SKILLS, dir, 'SKILL.md');
-  if (!existsSync(p)) { fail(`skills/${dir}/ has no SKILL.md`); continue; }
+// ---- 7. every skill has frontmatter of exactly two keys; name matches directory ----
+// The product's skills and the repository's maintenance skills under .claude/skills/.
+// A skill's frontmatter is exactly `name` and `description` (CLAUDE.md, "House
+// style"). Claude Code reads more keys than these, and some change what a skill may
+// do once loaded (`hooks`, `allowed-tools`), so a third key fails, however it is
+// spelt. A top-level key is a line that starts in the first column; an indented or
+// blank line belongs to the key above it, so a description folded over several lines
+// is still one key. The worker definitions in agents/ are not skills: section 16
+// holds them to three keys.
+const SKILL_KEYS = ['name', 'description'];
+const MAINTENANCE = join(ROOT, '.claude', 'skills');
+const maintenanceDirs = existsSync(MAINTENANCE) ? readdirSync(MAINTENANCE).filter((d) => statSync(join(MAINTENANCE, d)).isDirectory()).sort() : [];
+for (const [base, prefix, dirs] of [[SKILLS, 'skills', skillDirs], [MAINTENANCE, '.claude/skills', maintenanceDirs]]) for (const dir of dirs) {
+  const rel = `${prefix}/${dir}/SKILL.md`;
+  const p = join(base, dir, 'SKILL.md');
+  if (!existsSync(p)) { fail(`${prefix}/${dir}/ has no SKILL.md`); continue; }
   const head = readFileSync(p, 'utf8').slice(0, 2000);
   const fm = head.match(/^---\n([\s\S]*?)\n---/);
-  if (!fm) { fail(`skills/${dir}/SKILL.md has no frontmatter block`); continue; }
+  if (!fm) { fail(`${rel} has no frontmatter block`); continue; }
   const name = fm[1].match(/^name:\s*(\S+)/m);
   const desc = fm[1].match(/^description:\s*\S/m);
-  if (!name) fail(`skills/${dir}/SKILL.md frontmatter has no name`);
-  if (!desc) fail(`skills/${dir}/SKILL.md frontmatter has no description`);
+  if (!name) fail(`${rel} frontmatter has no name`);
+  if (!desc) fail(`${rel} frontmatter has no description`);
   if (name && name[1] !== dir) {
-    if (NAME_MISMATCH_ALLOWLIST[dir] === name[1]) warn(`known name mismatch: skills/${dir}/ has name "${name[1]}" (documented trap; see CLAUDE.md)`);
-    else fail(`skills/${dir}/SKILL.md name "${name[1]}" != directory "${dir}" (and not allowlisted)`);
+    if (prefix === 'skills' && NAME_MISMATCH_ALLOWLIST[dir] === name[1]) warn(`known name mismatch: skills/${dir}/ has name "${name[1]}" (documented trap; see CLAUDE.md)`);
+    else fail(`${rel} name "${name[1]}" != directory "${dir}" (and not allowlisted)`);
+  }
+  const keys = [];
+  fm[1].split('\n').forEach((text, i) => {
+    if (!text.trim() || /^[ \t]/.test(text)) return;
+    const kv = text.match(/^([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]|$)/);
+    if (!kv) fail(`${rel} frontmatter line ${i + 2} is not a "key: value" pair, an indented continuation or a blank line (${JSON.stringify(text)}): the check cannot tell which key it belongs to`);
+    else if (keys.includes(kv[1])) fail(`${rel} frontmatter repeats the key "${kv[1]}": which value the host keeps is not this check's to guess`);
+    else keys.push(kv[1]);
+  });
+  for (const key of keys) {
+    if (!SKILL_KEYS.includes(key)) fail(`${rel} frontmatter has the key "${key}": a skill's frontmatter is exactly name and description (CLAUDE.md, "House style"), and a key such as hooks or allowed-tools changes what the skill may do once loaded`);
   }
 }
 
@@ -564,6 +588,237 @@ if (docFields) {
     fail(`stack-adaptation.md lists the regulated-field searches as ${shown(Array.isArray(docFields) ? docFields : [])}, and REGULATED_FIELD_SEARCHES in audit-check.mjs holds ${shown(harnessFields)}: an operator who copies the reference would record searches the gate does not accept`);
   }
 }
+
+// The files Git tracks, and those it would track if added: the set sections 20 and
+// 21 judge. A file .gitignore keeps out (an audit's output, runs/) is not judged.
+const repoFiles = (() => {
+  const r = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' });
+  if (r.error || r.status !== 0) { warn('git not available; skipped the package, import and slop checks (sections 20 and 21)'); return null; }
+  return [...new Set(r.stdout.split('\0').filter(Boolean))].filter((f) => existsSync(join(ROOT, f))).sort();
+})();
+
+// ---- 20. no package.json; imports are node: builtins or relative paths ------------
+// The scripts run with Node alone (ADR 0002); the ui-ux-pro-max scripts with
+// Python's standard library alone (CLAUDE.md). A file named package.json fails
+// wherever it sits. In JavaScript, a static import, an `export … from`, a
+// `require('…')` and an `import('…')` with a literal specifier must name a `node:`
+// builtin of this Node or a path that starts with ./ or ../; a builtin named without
+// the prefix fails too. Code is told from data by reading the source as tokens:
+// string, template and regular-expression literals and comments are data, so an
+// import line a suite writes into a generated file is not read, while a template's
+// ${…} expressions are code. A specifier computed at run time is not judged.
+// `createRequire` builds a require that can load a package through any name, so it
+// fails in a file REQUIRE_ALLOWED does not name; in a file it names, the packages
+// that file's createRequire calls load or resolve are judged against its list.
+// Python is parsed by Python's own ast, and each absolute import, `__import__('…')`
+// and `import_module('…')` must name a module in that interpreter's
+// sys.stdlib_module_names or a script beside the file. Without Python 3.10 or later
+// the Python half warns and judges nothing.
+const REQUIRE_ALLOWED = {
+  // The example web-journey probe. observe.mjs runs it in the controller's
+  // environment, which supplies the browser library through NODE_PATH; the gate never
+  // runs it, and test-observation.mjs runs it only when the library resolves.
+  'skills/production-audit/scripts/fixtures/observation/web-journey/probe.mjs': ['playwright'],
+  // Resolves the browser library, without loading it, to decide whether the
+  // web-journey check runs or is skipped.
+  'skills/production-audit/scripts/test-observation.mjs': ['playwright'],
+};
+const BEFORE_EXPRESSION = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'instanceof', 'export', 'default', 'extends']);
+function jsTokens(src) {
+  const toks = [], open = []; // open: brace depth inside each ${…} still open
+  let i = src.startsWith('#!') ? Math.max(src.indexOf('\n'), 0) : 0;
+  const slashStartsRegex = () => {
+    const p = toks[toks.length - 1];
+    if (!p) return true;
+    if (p.t === 'punct') return p.v !== ')' && p.v !== ']';
+    return p.t === 'id' && BEFORE_EXPRESSION.has(p.v);
+  };
+  const template = () => { // from just inside a template, or just after a ${…}
+    while (i < src.length) {
+      if (src[i] === '\\') { i += 2; continue; }
+      if (src[i] === '`') { i++; toks.push({ t: 'tpl' }); return; }
+      if (src[i] === '$' && src[i + 1] === '{') { i += 2; open.push(0); return; }
+      i++;
+    }
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { i++; continue; }
+    if (c === '/' && src[i + 1] === '/') { const n = src.indexOf('\n', i); i = n < 0 ? src.length : n; continue; }
+    if (c === '/' && src[i + 1] === '*') { const n = src.indexOf('*/', i + 2); i = n < 0 ? src.length : n + 2; continue; }
+    if (c === '"' || c === "'") {
+      let v = ''; i++;
+      while (i < src.length && src[i] !== c && src[i] !== '\n') { if (src[i] === '\\') { v += src[i + 1] ?? ''; i += 2; } else v += src[i++]; }
+      i++; toks.push({ t: 'str', v }); continue;
+    }
+    if (c === '`') { i++; template(); continue; }
+    if (c === '}' && open.length && open[open.length - 1] === 0) { open.pop(); i++; template(); continue; }
+    if (c === '/' && slashStartsRegex()) {
+      let inClass = false; i++;
+      while (i < src.length && src[i] !== '\n') {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === '[') inClass = true; else if (src[i] === ']') inClass = false; else if (src[i] === '/' && !inClass) break;
+        i++;
+      }
+      i++; while (/[a-z]/i.test(src[i] || '')) i++;
+      toks.push({ t: 'regex' }); continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) { let j = i + 1; while (/[\w$]/.test(src[j] || '')) j++; toks.push({ t: 'id', v: src.slice(i, j) }); i = j; continue; }
+    if (/[0-9]/.test(c)) { let j = i + 1; while (/[\w.]/.test(src[j] || '')) j++; toks.push({ t: 'num' }); i = j; continue; }
+    if (open.length && c === '{') open[open.length - 1]++;
+    if (open.length && c === '}') open[open.length - 1]--;
+    toks.push({ t: 'punct', v: c }); i++;
+  }
+  return { toks, unclosed: open.length };
+}
+const isPunct = (t, v) => t && t.t === 'punct' && t.v === v;
+function jsImports(src) {
+  const { toks, unclosed } = jsTokens(src);
+  const found = [];
+  let buildsRequire = false;
+  for (let k = 0; k < toks.length; k++) {
+    const [a, b, c] = [toks[k], toks[k + 1], toks[k + 2]];
+    if (a.t !== 'id') continue;
+    if (a.v === 'createRequire') {
+      buildsRequire = true;
+      if (!isPunct(b, '(')) continue;
+      let depth = 0, j = k + 1;
+      for (; j < toks.length; j++) { if (isPunct(toks[j], '(')) depth++; else if (isPunct(toks[j], ')') && --depth === 0) break; }
+      const n = toks.slice(j + 1, j + 5);
+      if (isPunct(n[0], '(') && n[1]?.t === 'str') found.push({ spec: n[1].v, form: 'createRequire' });
+      else if (isPunct(n[0], '.') && n[1]?.v === 'resolve' && isPunct(n[2], '(') && n[3]?.t === 'str') found.push({ spec: n[3].v, form: 'createRequire' });
+    } else if (isPunct(toks[k - 1], '.') && a.v !== 'require') continue;
+    else if ((a.v === 'import' || a.v === 'from') && b?.t === 'str') found.push({ spec: b.v, form: 'import' });
+    else if (a.v === 'import' && isPunct(b, '(') && c?.t === 'str') found.push({ spec: c.v, form: 'dynamic import' });
+    else if (a.v === 'require' && isPunct(b, '(') && c?.t === 'str') found.push({ spec: c.v, form: 'require' });
+  }
+  return { found, buildsRequire, unclosed };
+}
+const isNodeBuiltin = (spec) => (typeof nodeModule.isBuiltin === 'function' ? nodeModule.isBuiltin(spec) : nodeModule.builtinModules.includes(spec.replace(/^node:/, '')));
+if (repoFiles) {
+  for (const f of repoFiles.filter((x) => x.split('/').pop() === 'package.json')) {
+    fail(`${f} is a package manifest: the scripts run with Node alone and nothing in this repository installs a dependency (ADR 0002)`);
+  }
+  const jsFiles = repoFiles.filter((f) => /\.(?:mjs|cjs|js)$/.test(f));
+  if (!jsFiles.some((f) => f.endsWith('audit-check.mjs'))) anchorFail('audit-check.mjs among the files git ls-files lists');
+  for (const f of jsFiles) {
+    const { found, buildsRequire, unclosed } = jsImports(readFileSync(join(ROOT, f), 'utf8'));
+    if (unclosed) fail(`${f}: a template literal's \${…} does not close as this check reads it, so its imports cannot be judged`);
+    const allowed = REQUIRE_ALLOWED[f];
+    if (buildsRequire && !allowed) fail(`${f} uses createRequire, which builds a require that can load a package through any name: only the files REQUIRE_ALLOWED in check-consistency.mjs names may, each for the packages it lists with its reason`);
+    for (const { spec, form } of found) {
+      if (spec.startsWith('./') || spec.startsWith('../')) continue;
+      if (form === 'createRequire' && allowed?.includes(spec)) continue;
+      if (spec.startsWith('node:')) { if (!isNodeBuiltin(spec)) fail(`${f} imports '${spec}' (${form}), which is not a builtin of Node ${process.version}`); }
+      else if (isNodeBuiltin(spec)) fail(`${f} imports '${spec}' (${form}) without the node: prefix: write 'node:${spec}', so the name cannot resolve to a package`);
+      else fail(`${f} imports '${spec}' (${form}): a script imports a node: builtin or a relative path and nothing else (ADR 0002)`);
+    }
+  }
+  for (const [f, packages] of Object.entries(REQUIRE_ALLOWED)) {
+    const held = existsSync(join(ROOT, f)) ? jsImports(readFileSync(join(ROOT, f), 'utf8')).found.filter((x) => x.form === 'createRequire').map((x) => x.spec) : [];
+    for (const p of packages) if (!held.includes(p)) fail(`REQUIRE_ALLOWED lets ${f} load '${p}' through createRequire, and the file no longer does: remove the entry`);
+  }
+  const pyFiles = repoFiles.filter((f) => f.endsWith('.py'));
+  if (pyFiles.length) {
+    const PY = String.raw`
+import ast, json, os, sys
+files = json.load(sys.stdin)
+if not hasattr(sys, 'stdlib_module_names'):
+    print(json.dumps({'version': sys.version.split()[0], 'judged': False})); sys.exit(0)
+out = []
+for f in files:
+    here = os.path.dirname(f) or '.'
+    beside = {n[:-3] for n in os.listdir(here) if n.endswith('.py')} | {n for n in os.listdir(here) if os.path.isdir(os.path.join(here, n))}
+    try:
+        tree = ast.parse(open(f, encoding='utf-8').read(), f)
+    except SyntaxError as e:
+        out.append({'file': f, 'line': e.lineno or 0, 'name': None}); continue
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import): names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module: names = [node.module]
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            fn = node.func
+            if (isinstance(fn, ast.Name) and fn.id == '__import__') or (isinstance(fn, ast.Attribute) and fn.attr == 'import_module'): names = [node.args[0].value]
+        for n in names:
+            top = n.split('.')[0]
+            if top and top not in sys.stdlib_module_names and top not in beside: out.append({'file': f, 'line': node.lineno, 'name': n})
+print(json.dumps({'version': sys.version.split()[0], 'judged': True, 'imports': out}))
+`;
+    const py = spawnSync('python3', ['-I', '-B', '-c', PY], { cwd: ROOT, input: JSON.stringify(pyFiles), encoding: 'utf8', timeout: 60000 });
+    let res = null;
+    try { res = JSON.parse(py.stdout); } catch { /* reported below */ }
+    if (py.error) warn('python3 not available; skipped the standard-library check on the Python scripts');
+    else if (!res) fail(`the Python import check did not run (exit ${py.status}): ${String(py.stderr || '').split('\n').filter(Boolean).pop() || 'no stderr'}`);
+    else if (!res.judged) warn(`python3 is ${res.version}, which has no sys.stdlib_module_names (3.10 or later); skipped the standard-library check on the Python scripts`);
+    else for (const x of res.imports) {
+      if (x.name === null) fail(`${x.file} does not parse as Python ${res.version} (line ${x.line}), so its imports cannot be judged`);
+      else fail(`${x.file} imports '${x.name}' (line ${x.line}), which is neither in Python ${res.version}'s standard library nor a script beside it: the Python scripts use the standard library alone (CLAUDE.md)`);
+    }
+  }
+}
+
+// ---- 21. the gate's hard slop list runs over the repository's Markdown ------------
+// CLAUDE.md holds this repository's prose to the standard the gate holds a report
+// to. The patterns are SLOP_HARD in audit-check.mjs, read from its source here and
+// not copied; SLOP_WARN is not run. Every Markdown file Git tracks or would track is
+// read with each run of white space that holds a line break read as one space, so a
+// phrase wrapped across two lines is found. Some files quote the patterns to name
+// them: SLOP_QUOTED lists each, with its reason and the phrases it quotes, as the
+// pattern matches them (lower case). A match in any other file, or a phrase a listed
+// file is not listed for, fails with its line; so does a listed phrase the file no
+// longer holds. A listed phrase used rather than quoted in its own file is not seen.
+const SLOP_QUOTED = {
+  // The writing standard: it lists the banned phrases, all of them.
+  'skills/anti-slop-writing/SKILL.md': '*',
+  // "House style" names three of the gate's patterns as examples.
+  'CLAUDE.md': ['delve', 'game-changer', 'in conclusion'],
+  // The prose-gate paragraph names three of the patterns.
+  'README.md': ['delve', 'experts agree', 'game-changer'],
+  // The decision record for the prose gate quotes the patterns it decided on and the cases that lock them.
+  'docs/decisions/0014-ai-slop-prose-gate.md': ['a testament to', 'delve', 'game-changer', 'game-changing', 'in conclusion', 'rich tapestry', 'studies show'],
+  // P11 quotes a case name and a planted phrase.
+  'docs/decisions/IMPROVEMENT-MEMORY.md': ['delve', 'game-changer'],
+};
+const slopSrc = harnessSrc.match(/^const SLOP_HARD = \[\n([\s\S]*?)\n\];$/m);
+if (!slopSrc) anchorFail('const SLOP_HARD = [...] in audit-check.mjs');
+const slopRows = slopSrc[1].split('\n').map((l) => l.match(/^\s*\[\/(.+)\/([a-z]*), '([^']+)'\],$/));
+if (!slopRows.length || slopRows.some((r) => !r)) anchorFail("the [/…/flags, '…'] rows of SLOP_HARD in audit-check.mjs");
+const SLOP = slopRows.map((r) => [new RegExp(r[1], r[2].replace('g', '') + 'g'), r[3]]);
+if (repoFiles) {
+  for (const f of repoFiles.filter((x) => x.endsWith('.md'))) {
+    const text = readFileSync(join(ROOT, f), 'utf8');
+    let norm = '';
+    const lineOf = [];
+    for (let i = 0, line = 1; i < text.length;) {
+      if (!/\s/.test(text[i])) { norm += text[i++]; lineOf.push(line); continue; }
+      let j = i;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      const breaks = (text.slice(i, j).match(/\n/g) || []).length;
+      if (breaks) { norm += ' '; lineOf.push(line); } else { norm += text.slice(i, j); for (let k = i; k < j; k++) lineOf.push(line); }
+      line += breaks; i = j;
+    }
+    const quoted = SLOP_QUOTED[f];
+    const seen = new Set();
+    for (const [re, why] of SLOP) for (const m of norm.matchAll(re)) {
+      const phrase = m[0].toLowerCase();
+      seen.add(phrase);
+      if (quoted === '*' || quoted?.includes(phrase)) continue;
+      fail(`${f} line ${lineOf[m.index]}: "${m[0]}" (${why}): the repository's prose is held to the gate's hard slop list; rewrite it, or, where the file quotes the pattern, list the phrase in SLOP_QUOTED with the reason`);
+    }
+    if (quoted === '*' && !seen.size) fail(`SLOP_QUOTED lets ${f} quote every pattern, and it quotes none: remove the entry`);
+    if (Array.isArray(quoted)) for (const p of quoted) if (!seen.has(p)) fail(`SLOP_QUOTED lets ${f} quote "${p}", and the file no longer holds it: remove the phrase`);
+  }
+  for (const f of Object.keys(SLOP_QUOTED)) if (!repoFiles.includes(f)) fail(`SLOP_QUOTED names ${f}, which is not in the repository: remove the entry`);
+}
+
+// ---- 22. the checker's self-test runs in CI -------------------------------------
+// test-consistency.mjs plants a violation of each rule in sections 7 and 20 to 22 in
+// a copy of the tree and requires the failure line it names. It sits outside section
+// 13's directory, as test-diff.mjs does.
+const consistencyTest = '.claude/skills/release-check/scripts/test-consistency.mjs';
+if (!existsSync(join(ROOT, consistencyTest))) fail(`${consistencyTest} is missing: nothing shows that the checker's rules fail on a planted violation`);
+else if (!ciSteps.has(consistencyTest)) fail(`${consistencyTest} is the checker's self-test and .github/workflows/tests.yml does not run it — add a "run: node ${consistencyTest}" step`);
 
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);

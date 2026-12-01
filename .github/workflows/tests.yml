@@ -39,6 +39,8 @@ jobs:
         run: node .claude/skills/release-check/scripts/test-diff.mjs
       - name: Repo consistency check (registration-point drift)
         run: node .claude/skills/release-check/scripts/check-consistency.mjs
+      - name: Consistency check, checked on planted violations
+        run: node .claude/skills/release-check/scripts/test-consistency.mjs
   mutation:
     runs-on: ubuntu-latest
     steps:
