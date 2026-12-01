@@ -487,6 +487,25 @@ for (const doc of installDocs) {
 }
 if (!orchestratorSrc.includes('.claude/agents/')) fail('skills/production-audit/SKILL.md never mentions .claude/agents/: its drop-in instructions would install the skills without the worker definitions');
 
+// ---- 17. the transcript audit counts the watch list's classes, by their names ---
+// audit-transcript.mjs prints one row per failure class for an operator to append
+// to the table under "## Watch list" in docs/decisions/IMPROVEMENT-MEMORY.md. A
+// class renamed on one side, or added to one and not the other, would send a count
+// to a row the table does not have. The memory is append-only, so a later
+// measurement repeats a class's name in a new row; names are compared as a set.
+const memoryPath = join(ROOT, 'docs', 'decisions', 'IMPROVEMENT-MEMORY.md');
+const auditorPath = join(PA, 'scripts', 'audit-transcript.mjs');
+if (!existsSync(memoryPath)) anchorFail(`expected file missing: ${memoryPath}`);
+if (!existsSync(auditorPath)) anchorFail(`expected file missing: ${auditorPath}`);
+const watchSection = readFileSync(memoryPath, 'utf8').match(/^## Watch list\n[\s\S]*?(?=^## |$(?![\s\S]))/m);
+if (!watchSection) anchorFail('"## Watch list" heading in docs/decisions/IMPROVEMENT-MEMORY.md');
+const tableClasses = new Set(watchSection[0].split('\n').filter((l) => l.startsWith('| ') && !/^\| Class \|/.test(l) && !/^\|[-| ]+\|$/.test(l)).map((l) => l.split(' | ')[0].slice(2).trim()));
+const scriptClasses = new Set([...readFileSync(auditorPath, 'utf8').matchAll(/\{ key: '[a-z_]+', name: '([^']+)'/g)].map((m) => m[1]));
+if (!tableClasses.size) anchorFail('the rows of the watch-list table in docs/decisions/IMPROVEMENT-MEMORY.md');
+if (!scriptClasses.size) anchorFail("the `{ key: '…', name: '…' }` rows of the watch list in audit-transcript.mjs");
+for (const c of scriptClasses) if (!tableClasses.has(c)) fail(`audit-transcript.mjs counts the class "${c}", which the watch list in docs/decisions/IMPROVEMENT-MEMORY.md does not have: its row could be appended to no class`);
+for (const c of tableClasses) if (!scriptClasses.has(c)) fail(`the watch list in docs/decisions/IMPROVEMENT-MEMORY.md has the class "${c}", which audit-transcript.mjs does not count`);
+
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);
 console.log(line);
