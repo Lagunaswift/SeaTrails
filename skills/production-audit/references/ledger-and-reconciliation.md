@@ -196,7 +196,7 @@ The output is one JSON object. The gate reads `tool`, `format_version`, `ledger.
 
 Given `--transcript-audit <file>`, the gate fails when the file is missing or is not this output; when `ledger.sha256` is not the SHA-256 of the ledger it is gating, which catches an output computed before the ledger changed and one from another audit; for each entry in `lost`, printing the record; for each entry in `non_append_writes`; for each entry in `unverified`; and when `verdict` is not `clean`. It warns for each entry in `altered`. It reads the output only. It never opens a transcript and it runs nothing.
 
-Without the option the gate behaves as it did, and prints `transcripts: not audited`. Absence means not run. `report.json` has no field for the transcript audit and the rendered report does not mention it, so no report can present an unaudited ledger as an audited one.
+Without the option the gate behaves as it did, and prints `transcripts: not audited`. With `--json` its result carries `transcript_audit`: `null` when no output was given, otherwise the verdict and the number of lost findings, reported writes and unverified reasons. Absence means not run. `report.json` has no field for the transcript audit and the rendered report does not mention it, so no report can present an unaudited ledger as an audited one.
 
 ### Limits
 
