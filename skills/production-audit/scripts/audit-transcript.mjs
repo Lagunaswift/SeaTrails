@@ -976,23 +976,26 @@ const LABEL_MATERIAL = /(^|\/)scripts\/benchmark(\/|$)|(^|\/)(test-)?benchmark\.
 //   report   writes to <audit-dir>/report.md, and whether the renderer made each
 //   packet   (with a packet) reads by a benchmark worker that left the packet
 //   probes   executions of target code, through observe.mjs or directly
-function deriveBoundaries({ sessions, auditDir, repo, roots, recordedAuditDir, fixMode, packet, packetAlso, unverified }) {
+function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, recordedAuditDir, fixMode, packet, packetAlso, unverified }) {
   const note = (cls, reason, where, text) => unverified.push({ reason, where, ...(text ? { text } : {}), class: cls });
   const repoRoot = repo ? resolve(repo) : null;
   let auditDirs = [];
+  let auditFiles = [];
   if (auditDir) {
     const disk = resolve(auditDir);
     const rel = repoRoot ? inside(repoRoot, disk) : null;
-    if (rel === '') note('target', 'the audit directory is the repository itself: nothing under it can be told from the audit\'s own output, so no write was judged', disk);
+    // The ledger kept in the repository's own top directory: there is no audit directory to set
+    // apart, so the audit's own output is the files it names there and nothing else.
+    if (rel === '' && !recordedAuditDir) auditFiles = (roots || []).flatMap((r) => ownFiles.map((f) => join(r, f)));
     // Where the audit directory was, as the transcripts recorded it. Under the repository on disk it
     // is where it is. Under a root recorded elsewhere it is taken to sit as it does here, and when it
     // is outside the repository here, directly under that root by its own name: the same reading by
     // name the ledger gets. --recorded-audit-dir says otherwise.
     auditDirs = recordedAuditDir ? [resolve(recordedAuditDir)]
-      : [...new Set([disk, ...(roots || []).filter((r) => rel || r !== repoRoot).map((r) => join(r, rel ? rel : basename(disk)))])];
+      : rel === '' ? [] : [...new Set([disk, ...(roots || []).filter((r) => rel || r !== repoRoot).map((r) => join(r, rel ? rel : basename(disk)))])];
   }
   const rootOf = (abs) => (roots || []).find((r) => inside(r, abs) !== null) || null;
-  const inAudit = (abs) => auditDirs.some((d) => inside(d, abs) !== null);
+  const inAudit = (abs) => auditDirs.some((d) => inside(d, abs) !== null) || auditFiles.includes(abs);
   const inTarget = (abs) => rootOf(abs) !== null && !inAudit(abs);
   const onDisk = (abs) => { const r = rootOf(abs); return r !== null && existsSync(join(repoRoot, inside(r, abs))); };
   const shown = (abs) => { const r = rootOf(abs); return r === null ? abs : (inside(r, abs) || '.'); };
@@ -1198,7 +1201,7 @@ function deriveBoundaries({ sessions, auditDir, repo, roots, recordedAuditDir, f
   }
   probes.executions = probes.executions.map(strip);
   return {
-    boundaries: judgeTarget ? { repo: repoRoot, recorded_roots: roots, audit_dirs: auditDirs, fix_mode: Boolean(fixMode), delivered_by: delivered ? delivered.tool_use_id : null } : null,
+    boundaries: judgeTarget ? { repo: repoRoot, recorded_roots: roots, audit_dirs: auditDirs, audit_files: auditFiles, fix_mode: Boolean(fixMode), delivered_by: delivered ? delivered.tool_use_id : null } : null,
     targetWrites, fixWrites, workerWrites: workerWrites.map(strip),
     reportWrites: reportWrites.map(strip), reportNotRendered: reportWrites.filter((w) => w.by !== 'renderer').map(strip),
     packet: packetDir === null ? null : { dir: packetDir, also, actors: packetActors, writes_outside: outsideWrites.map(strip), refused: refusedOutside.map(strip) },
@@ -1401,7 +1404,7 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath = null, repor
   mark('coverage');
 
   // The boundaries: the target, report.md, a benchmark packet, and what was executed.
-  const bounds = deriveBoundaries({ sessions, auditDir: hasLedger ? dirname(ledgerPath) : null, repo: derived.coverage ? repo : null, roots: derived.coverage ? derived.coverage.recorded_roots : null,
+  const bounds = deriveBoundaries({ sessions, auditDir: hasLedger ? dirname(ledgerPath) : null, ownFiles: hasLedger ? [...new Set([basename(ledgerPath), basename(reportPath || 'report.json'), 'report.md'])] : [], repo: derived.coverage ? repo : null, roots: derived.coverage ? derived.coverage.recorded_roots : null,
     recordedAuditDir, fixMode, packet, packetAlso, unverified });
   for (const row of workers) {
     const w = sessions.flatMap((x) => x.workers).find((x) => x.agent_id === row.agent_id && x.session === row.session);
@@ -1491,7 +1494,7 @@ function print(result) {
       ? `  reads:       judged against ${result.coverage.repo}: ${result.coverage.reads.filter((r) => r.status === 'whole').length} whole, ${result.coverage.reads.filter((r) => r.status !== 'whole').length} not, across ${result.coverage.actors.length} actor(s)`
       : '  reads:       not judged (no --repo given: no read is counted as whole and no SKILL.md receipt is checked)');
     console.log(result.boundaries
-      ? `  target:      ${result.boundaries.repo}, apart from the audit directory (${result.boundaries.audit_dirs.join(', ')}); ${result.boundaries.fix_mode ? 'fix mode after delivery, as the operator stated' : 'report mode'}`
+      ? `  target:      ${result.boundaries.repo}, apart from ${result.boundaries.audit_dirs.length ? `the audit directory (${result.boundaries.audit_dirs.join(', ')})` : `the audit's own files in it (${result.boundaries.audit_files.join(', ')})`}; ${result.boundaries.fix_mode ? 'fix mode after delivery, as the operator stated' : 'report mode'}`
       : '  target:      not judged (no --repo given: no write into the target is looked for)');
   } else console.log('  ledger:      none given: findings, ledger writes, reads, the target and report.md are not judged');
   if (result.packet) console.log(`  packet:      ${result.packet.dir}${result.packet.also.length ? `, and beside it ${result.packet.also.join(', ')}` : ''}: ${result.packet.actors.filter((a) => a.judged).length} actor(s) judged`);

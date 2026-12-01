@@ -708,6 +708,17 @@ try {
     const sameName = here({ bash: 'echo "module.exports = {};" > audit/trail.js' });
     assert.equal(sameName.status, 1, sameName.text); assert.equal(sameName.out.target_writes.length, 1); assert.deepEqual(sameName.out.boundaries.audit_dirs, [join(inPlace, 'audit')]);
     ok('with the audit directory outside the repository, a directory of its name inside the target is the target');
+    // The ledger kept in the repository's top directory: the audit's own output is the files it names.
+    const flat = (...steps) => {
+      const dir = variant({ repo: REPO, steps: [{ spawn: readingWorker() }, { bash: `cat >> raw-findings.jsonl <<'EOF'\n${FINDINGS.map(line).join('\n')}\nEOF` }, ...steps] });
+      for (const f of ['raw-findings.jsonl', 'report.json']) writeFileSync(join(dir, 'repo', f), readFileSync(join(dir, 'audit', f)));
+      return tool('--transcripts', join(dir, 'transcripts'), '--audit-dir', join(dir, 'repo'), '--repo', join(dir, 'repo'));
+    };
+    const top = flat({ bash: `node ${RENDERER} . --legacy > report.md` }, { write: `${CWD}/report.json`, content: '{}', result: 'updated' });
+    expect(top, 0, 'clean'); assert.deepEqual(top.out.boundaries.audit_dirs, []); assert.ok(top.out.boundaries.audit_files.includes(`${CWD}/raw-findings.jsonl`));
+    const beside = flat({ bash: 'echo "notes" > NOTES.md' });
+    expect(beside, 1, 'violations'); assert.equal(beside.out.target_writes.length, 1);
+    ok('with the ledger in the repository\'s top directory, the ledger, report.json and report.md are the audit\'s own and every other file there is the target');
   }
 
   // ---- report.md, written by anything except the renderer ---------------------------------
