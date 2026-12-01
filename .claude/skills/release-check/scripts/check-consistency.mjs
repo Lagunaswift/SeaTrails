@@ -506,6 +506,41 @@ if (!scriptClasses.size) anchorFail("the `{ key: '…', name: '…' }` rows of t
 for (const c of scriptClasses) if (!tableClasses.has(c)) fail(`audit-transcript.mjs counts the class "${c}", which the watch list in docs/decisions/IMPROVEMENT-MEMORY.md does not have: its row could be appended to no class`);
 for (const c of tableClasses) if (!scriptClasses.has(c)) fail(`the watch list in docs/decisions/IMPROVEMENT-MEMORY.md has the class "${c}", which audit-transcript.mjs does not count`);
 
+// ---- 18. the install leaves the benchmark material behind ----------------------
+// scripts/benchmark/ holds both corpora with their labels, the claims and their
+// checks, the adjudications and the keys of past runs; benchmark.mjs and
+// test-benchmark.mjs read them. An install that copies them puts the answers
+// beside every audit, where a worker that may read the skills can open them. The
+// transcript audit names this material by one pattern, LABEL_MATERIAL in
+// audit-transcript.mjs; the same pattern decides here what an install must
+// remove. Every install step that copies skills/ is followed, in the same file,
+// by an `rm` of paths under .claude/skills/ that covers every file under skills/
+// the pattern matches, and each path it removes exists here (a stale removal
+// would leave a renamed file installed). This reads the documents. It does not
+// run the install, and cannot see an operator who copies the skills another way.
+const labelSrc = readFileSync(auditorPath, 'utf8').match(/^const LABEL_MATERIAL = \/(.+)\/;$/m);
+if (!labelSrc) anchorFail('`const LABEL_MATERIAL = /…/;` in audit-transcript.mjs');
+const LABEL_MATERIAL = new RegExp(labelSrc[1]);
+const walkFiles = (dir, rel = '') => readdirSync(join(dir, rel), { withFileTypes: true })
+  .flatMap((e) => e.isDirectory() ? walkFiles(dir, rel ? `${rel}/${e.name}` : e.name) : [rel ? `${rel}/${e.name}` : e.name]);
+const material = walkFiles(SKILLS).filter((f) => LABEL_MATERIAL.test(f));
+if (!material.length) anchorFail('a file under skills/ that LABEL_MATERIAL in audit-transcript.mjs matches');
+for (const doc of installDocs) {
+  if (!existsSync(doc)) continue;
+  const name = doc.replace(ROOT + '/', '');
+  const docLines = readFileSync(doc, 'utf8').split('\n');
+  const firstCopy = docLines.findIndex(copiesSkills);
+  if (firstCopy < 0) continue;
+  // Shell commands with their continuation lines joined, after the first copy.
+  const commands = docLines.slice(firstCopy + 1).join('\n').replace(/\\\n/g, ' ').split('\n');
+  const removed = commands.filter((c) => /^\s*rm\s/.test(c))
+    .flatMap((c) => c.trim().split(/\s+/).slice(1).filter((w) => !w.startsWith('-')))
+    .map((w) => w.match(/\.claude\/skills\/(.+?)\/?$/)).filter(Boolean).map((m) => m[1]);
+  for (const r of removed) if (!existsSync(join(SKILLS, r))) fail(`${name} removes .claude/skills/${r} after the install, and skills/${r} does not exist: the removal is stale, and what replaced the file would be installed`);
+  const left = material.filter((f) => !removed.some((r) => f === r || f.startsWith(r + '/')));
+  if (left.length) fail(`${name} has an install step that copies skills/ and leaves ${left.length} file(s) of benchmark material installed (${left.slice(0, 3).join(', ')}${left.length > 3 ? ', …' : ''}): remove scripts/benchmark/, benchmark.mjs and test-benchmark.mjs from .claude/skills/production-audit/ after the copy`);
+}
+
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);
 console.log(line);
