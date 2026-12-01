@@ -288,7 +288,7 @@ try {
     clean('[ -f audit/raw-findings.jsonl ] || touch audit/raw-findings.jsonl'); ok('a test for the file and touch leave its bytes alone');
     clean(': > scratch/raw-findings.jsonl'); ok('a file of the same name in a directory of another name is not the ledger');
     unverified('python3 tools/fix.py audit/raw-findings.jsonl'); ok('a command the audit does not know, naming the ledger, is unverified');
-    unverified("node -e \"require('fs').appendFileSync('audit/raw-findings.jsonl', '{}')\""); ok('a script on the command line that names the ledger is unverified');
+    unverified("node -e \"fs.appendFileSync('audit/raw-findings.jsonl', '{}')\""); ok('a script on the command line that names the ledger is unverified');
     unverified("cat > /tmp/fix.sh <<'EOF'\ngrep -v QUAL-003 audit/raw-findings.jsonl > /tmp/k && mv /tmp/k audit/raw-findings.jsonl\nEOF\nsh /tmp/fix.sh"); ok('a here-document that names the ledger, written to another file, is unverified');
     reported('echo "$(sed -i 1d audit/raw-findings.jsonl)"', /sed -i/); ok('a command substitution is not excused by the command around it');
   }
