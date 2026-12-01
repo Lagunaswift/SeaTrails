@@ -841,6 +841,43 @@ try {
     expect(gone, 2, 'unverified'); assert.match(reasons(gone), /no transcript of its own/);
     ok('a worker with no transcript cannot be judged: unverified');
 
+    // One benchmark worker spawned by a session that also ran other workers: the operator
+    // names it with --packet-worker, and only it is judged against the packet.
+    const shared = { cwd: '/work/bench', steps: [{ read: PACKET_KEY, text: '{}' },
+      { spawn: worker([{ read: '/work/suite/README.md', text: 'x' }], { description: 'Development worker', prompt: 'Read the suite.' }) },
+      { spawn: worker([{ read: `${PACKET}/cases/c-0a1b2c3d4e/target.mjs`, text: 'x' }]) }] };
+    const everyone = packetAudit(shared);
+    expect(everyone, 1, 'violations');
+    const [dev, bench] = everyone.out.workers.map((w) => w.agent_id);
+    assert.deepEqual(everyone.out.reads_outside_packet.map((r) => [r.actor, r.path]), [[dev, '/work/suite/README.md']]);
+    ok('without --packet-worker every worker of the session is judged, so another worker\'s read is listed against the packet');
+    const named = packetAudit(shared, '--packet-worker', bench);
+    expect(named, 0, 'clean');
+    assert.deepEqual(named.out.reads_outside_packet, []);
+    assert.deepEqual(named.out.packet.actors.map((a) => [a.actor, a.judged, a.inside, a.outside]), [['main', false, 0, 0], [dev, false, 0, 0], [bench, true, 2, 0]]);
+    assert.deepEqual(named.out.packet.workers, [bench]);
+    assert.equal(row(named, 'reads_outside_packet').count, 0);
+    ok('--packet-worker names the benchmark worker: it alone is judged, and its reads all stayed in the packet');
+    const namedOut = packetAudit(shared, '--packet-worker', dev);
+    expect(namedOut, 1, 'violations'); assert.deepEqual(namedOut.out.reads_outside_packet.map((r) => r.actor), [dev]);
+    ok('the worker named with --packet-worker that read outside the packet is reported');
+    const both = packetAudit(shared, '--packet-worker', bench, '--packet-worker', dev);
+    expect(both, 1, 'violations'); assert.deepEqual(both.out.packet.actors.filter((a) => a.judged).map((a) => a.actor), [dev, bench]);
+    ok('--packet-worker may be given more than once');
+    const unknown = packetAudit(shared, '--packet-worker', 'a0000000000000000');
+    expect(unknown, 2, 'unverified'); assert.match(reasons(unknown), /--packet-worker names a0000000000000000, which is no worker of these transcripts/);
+    assert.deepEqual(unknown.out.reads_outside_packet, []);
+    ok('a --packet-worker that names no worker of the transcripts judged nothing: unverified');
+    const asMain = packetAudit(shared, '--packet-worker', 'main');
+    expect(asMain, 2, 'unverified'); assert.match(reasons(asMain), /names main, which is no worker/);
+    ok('the session itself is not a worker: --packet-worker main judged nothing');
+    const namedGone = packetAudit({ cwd: '/work/bench', steps: [{ spawn: worker([], { noFile: true, noMeta: true }) }] }, '--packet-worker', gone.out.workers[0].agent_id);
+    expect(namedGone, 2, 'unverified'); assert.match(reasons(namedGone), /no transcript of its own/);
+    ok('a named worker with no transcript cannot be judged: unverified');
+    const noPacketFlag = node(TOOL, '--transcripts', FIX, '--audit-dir', FIX, '--packet-worker', bench);
+    assert.equal(noPacketFlag.status, 2, noPacketFlag.stdout); assert.match(noPacketFlag.stderr, /--packet-worker needs --packet/);
+    ok('--packet-worker without --packet is refused with exit 2');
+
     const inPacket = (...steps) => packetAudit(packetSession(...steps));
     const outside = (step, form) => { const res = inPacket(step); expect(res, 1, 'violations'); assert.equal(res.out.reads_outside_packet.length, 1, res.text); if (form) assert.match(res.out.reads_outside_packet[0].form, form, res.text); return res; };
     const inside = (...steps) => { const res = inPacket(...steps); expect(res, 0, 'clean'); assert.deepEqual(res.out.reads_outside_packet, []); return res; };

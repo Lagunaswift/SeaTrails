@@ -55,7 +55,7 @@
 //   node audit-transcript.mjs --transcripts <session.jsonl | directory> [--transcripts ...]
 //        (--audit-dir <dir> | --ledger <raw-findings.jsonl> [--report <report.json>])
 //        [--repo <dir> [--skills <dir>] [--recorded-root <path>] [--recorded-audit-dir <path>] [--fix-mode]]
-//        [--packet <dir> [--packet-also <dir>] ...] [--out <file>] [--json]
+//        [--packet <dir> [--packet-also <dir>] ... [--packet-worker <agent id>] ...] [--out <file>] [--json]
 //
 //   --transcripts    a session file, or a directory whose *.jsonl files are
 //                    sessions. A session's workers are read from the directory
@@ -78,6 +78,11 @@
 //   --packet-also    a directory a benchmark worker may read beside the packet
 //                    (the tools directory of the observe arm, the skills). May
 //                    be given more than once.
+//   --packet-worker  the agent id of the benchmark worker to judge, when the
+//                    session that spawned it ran other workers too. Only the
+//                    workers named are judged; the session and every other
+//                    worker are not. May be given more than once. A name that
+//                    is no worker of the transcripts is unverified.
 //
 // Exit codes:
 //   0  clean: every returned finding is in the ledger and every ledger write was an append
@@ -1000,7 +1005,7 @@ const LABEL_MATERIAL = /(^|\/)scripts\/benchmark(\/|$)|(^|\/)(test-)?benchmark\.
 //   report   writes to <audit-dir>/report.md, and whether the renderer made each
 //   packet   (with a packet) reads by a benchmark worker that left the packet
 //   probes   executions of target code, through observe.mjs or directly
-function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, recordedAuditDir, fixMode, packet, packetAlso, unverified }) {
+function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, recordedAuditDir, fixMode, packet, packetAlso, packetWorkers = [], unverified }) {
   const note = (cls, reason, where, text) => unverified.push({ reason, where, ...(text ? { text } : {}), class: cls });
   const repoRoot = repo ? resolve(repo) : null;
   let auditDirs = [];
@@ -1050,7 +1055,9 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
   let order = 0;
   for (const a of actors) {
     const where = a.worker ? `worker ${a.actor} (${a.agent_type})` : 'the session';
-    const judged = packetDir !== null && (a.worker !== null || (a.transcript.cwd != null && inside(packetDir, resolve(a.transcript.cwd)) !== null));
+    // Named workers, when the operator names them; otherwise every worker and a session run from the packet.
+    const judged = packetDir !== null && (packetWorkers.length ? a.worker !== null && packetWorkers.includes(a.actor)
+      : a.worker !== null || (a.transcript.cwd != null && inside(packetDir, resolve(a.transcript.cwd)) !== null));
     const row = packetDir === null ? null : { actor: a.actor, agent_type: a.agent_type, session: a.session, cwd: a.transcript ? a.transcript.cwd : null, judged, calls: 0, inside: 0, allowed: 0, outside: 0 };
     if (row) packetActors.push(row);
     if (!a.transcript) {
@@ -1220,6 +1227,7 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
     }
     if (a.worker) a.worker.tools = tools;
   }
+  for (const id of packetWorkers) if (!actors.some((a) => a.worker !== null && a.actor === id)) note('packet', `--packet-worker names ${id}, which is no worker of these transcripts: nothing of it was judged`, packetDir);
   if (packetDir !== null && !packetActors.some((r) => r.judged)) note('packet', 'no actor of these transcripts is a worker or ran from the packet directory: no read was judged against the packet', packetDir);
 
   // Report mode holds until the report is delivered. Fix mode is the operator's statement
@@ -1238,7 +1246,7 @@ function deriveBoundaries({ sessions, auditDir, ownFiles = [], repo, roots, reco
     boundaries: judgeTarget ? { repo: repoRoot, recorded_roots: roots, audit_dirs: auditDirs, audit_files: auditFiles, fix_mode: Boolean(fixMode), delivered_by: delivered ? delivered.tool_use_id : null } : null,
     targetWrites, fixWrites, workerWrites: workerWrites.map(strip),
     reportWrites: reportWrites.map(strip), reportNotRendered: reportWrites.filter((w) => w.by !== 'renderer').map(strip),
-    packet: packetDir === null ? null : { dir: packetDir, also, actors: packetActors, writes_outside: outsideWrites.map(strip), refused: refusedOutside.map(strip) },
+    packet: packetDir === null ? null : { dir: packetDir, also, workers: packetWorkers.length ? [...packetWorkers] : null, actors: packetActors, writes_outside: outsideWrites.map(strip), refused: refusedOutside.map(strip) },
     readsOutside: outside.map(strip), probes, hostRefused: hostRefused.map(strip),
   };
 }
@@ -1263,7 +1271,7 @@ function watchList({ sessions, workers, versions, models, dated, rows }) {
 }
 
 // ---- the audit ---------------------------------------------------------------------------
-export function auditTranscripts({ transcripts, ledger: ledgerPath = null, report: reportPath, repo, skills, recordedRoot, recordedAuditDir, fixMode = false, packet = null, packetAlso = [] }) {
+export function auditTranscripts({ transcripts, ledger: ledgerPath = null, report: reportPath, repo, skills, recordedRoot, recordedAuditDir, fixMode = false, packet = null, packetAlso = [], packetWorkers = [] }) {
   const unverified = [];
   // Each reason is tagged with the part of the audit it came from, so a count can say what it rests on.
   const mark = (cls) => { for (const u of unverified) if (!u.class) u.class = cls; };
@@ -1439,7 +1447,7 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath = null, repor
 
   // The boundaries: the target, report.md, a benchmark packet, and what was executed.
   const bounds = deriveBoundaries({ sessions, auditDir: hasLedger ? dirname(ledgerPath) : null, ownFiles: hasLedger ? [...new Set([basename(ledgerPath), basename(reportPath || 'report.json'), 'report.md'])] : [], repo: derived.coverage ? repo : null, roots: derived.coverage ? derived.coverage.recorded_roots : null,
-    recordedAuditDir, fixMode, packet, packetAlso, unverified });
+    recordedAuditDir, fixMode, packet, packetAlso, packetWorkers, unverified });
   for (const row of workers) {
     const w = sessions.flatMap((x) => x.workers).find((x) => x.agent_id === row.agent_id && x.session === row.session);
     row.tools = (w && w.tools) || {};
@@ -1491,16 +1499,16 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath = null, repor
 
 // ---- command line ----------------------------------------------------------------------------
 function parseArgs(argv) {
-  const out = { transcripts: [], packetAlso: [], json: false, fixMode: false };
+  const out = { transcripts: [], packetAlso: [], packetWorkers: [], json: false, fixMode: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') { out.json = true; continue; }
     if (a === '--fix-mode') { out.fixMode = true; continue; }
     const key = { '--transcripts': 'transcripts', '--audit-dir': 'auditDir', '--ledger': 'ledger', '--report': 'report', '--out': 'out', '--repo': 'repo', '--skills': 'skills', '--recorded-root': 'recordedRoot',
-      '--recorded-audit-dir': 'recordedAuditDir', '--packet': 'packet', '--packet-also': 'packetAlso' }[a];
+      '--recorded-audit-dir': 'recordedAuditDir', '--packet': 'packet', '--packet-also': 'packetAlso', '--packet-worker': 'packetWorkers' }[a];
     if (!key) throw new Error(`unknown option ${a}`);
     if (argv[i + 1] == null || argv[i + 1].startsWith('--')) throw new Error(`${a} requires a path`);
-    if (key === 'transcripts' || key === 'packetAlso') out[key].push(argv[++i]);
+    if (key === 'transcripts' || key === 'packetAlso' || key === 'packetWorkers') out[key].push(argv[++i]);
     else if (out[key]) throw new Error(`duplicate option ${a}`);
     else out[key] = argv[++i];
   }
@@ -1512,6 +1520,7 @@ function parseArgs(argv) {
   if (out.repo && !out.ledger) throw new Error('--repo needs --audit-dir or --ledger: the target is the repository apart from the audit directory');
   if ((out.fixMode || out.recordedAuditDir) && !out.repo) throw new Error('--fix-mode and --recorded-audit-dir need --repo: without the repository no write into the target is judged');
   if (out.packetAlso.length && !out.packet) throw new Error('--packet-also needs --packet');
+  if (out.packetWorkers.length && !out.packet) throw new Error('--packet-worker needs --packet');
   if (out.packet && !isAbsolute(out.packet)) throw new Error('--packet takes the packet directory as the transcripts recorded it: an absolute path');
   if (out.packetAlso.some((p) => !isAbsolute(p))) throw new Error('--packet-also takes an absolute path, as the transcripts recorded it');
   return out;
@@ -1534,7 +1543,7 @@ function print(result) {
       ? `  target:      ${result.boundaries.repo}, apart from ${result.boundaries.audit_dirs.length ? `the audit directory (${result.boundaries.audit_dirs.join(', ')})` : `the audit's own files in it (${result.boundaries.audit_files.join(', ')})`}; ${result.boundaries.fix_mode ? 'fix mode after delivery, as the operator stated' : 'report mode'}`
       : '  target:      not judged (no --repo given: no write into the target is looked for)');
   } else console.log('  ledger:      none given: findings, ledger writes, reads, the target and report.md are not judged');
-  if (result.packet) console.log(`  packet:      ${result.packet.dir}${result.packet.also.length ? `, and beside it ${result.packet.also.join(', ')}` : ''}: ${result.packet.actors.filter((a) => a.judged).length} actor(s) judged`);
+  if (result.packet) console.log(`  packet:      ${result.packet.dir}${result.packet.also.length ? `, and beside it ${result.packet.also.join(', ')}` : ''}: ${result.packet.actors.filter((a) => a.judged).length} actor(s) judged${result.packet.workers ? ` (named with --packet-worker: ${result.packet.workers.join(', ')}; no other actor was judged)` : ''}`);
   console.log(`  model:       ${result.models.join(', ') || 'not recorded in the transcripts'}`);
   console.log(rule);
   for (const l of result.lost) console.log(`\n✖  LOST  ${l.id}, returned by worker ${l.worker} (${l.agent_type}), is not in the ledger. As returned:\n   ${l.text}`);
@@ -1576,12 +1585,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let args;
   try { args = parseArgs(process.argv.slice(2)); }
   catch (e) {
-    console.error(`input: ${e.message}\nusage: node audit-transcript.mjs --transcripts <session.jsonl | directory> (--audit-dir <dir> | --ledger <file> [--report <file>]) [--repo <dir> [--skills <dir>] [--recorded-root <path>] [--recorded-audit-dir <path>] [--fix-mode]] [--packet <dir> [--packet-also <dir>]] [--out <file>] [--json]`);
+    console.error(`input: ${e.message}\nusage: node audit-transcript.mjs --transcripts <session.jsonl | directory> (--audit-dir <dir> | --ledger <file> [--report <file>]) [--repo <dir> [--skills <dir>] [--recorded-root <path>] [--recorded-audit-dir <path>] [--fix-mode]] [--packet <dir> [--packet-also <dir>] [--packet-worker <agent id>]] [--out <file>] [--json]`);
     process.exit(2);
   }
   try {
     const result = auditTranscripts({ transcripts: args.transcripts, ledger: args.ledger, report: args.report, repo: args.repo, skills: args.skills, recordedRoot: args.recordedRoot,
-      recordedAuditDir: args.recordedAuditDir, fixMode: args.fixMode, packet: args.packet, packetAlso: args.packetAlso });
+      recordedAuditDir: args.recordedAuditDir, fixMode: args.fixMode, packet: args.packet, packetAlso: args.packetAlso, packetWorkers: args.packetWorkers });
     if (args.out) writeFileSync(args.out, `${JSON.stringify(result, null, 2)}\n`);
     if (args.json) console.log(JSON.stringify(result, null, 2));
     else print(result);
