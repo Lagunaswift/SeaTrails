@@ -858,6 +858,9 @@ try {
     assert.deepEqual(named.out.packet.workers, [bench]);
     assert.equal(row(named, 'reads_outside_packet').count, 0);
     ok('--packet-worker names the benchmark worker: it alone is judged, and its reads all stayed in the packet');
+    assert.match(row(named, 'reads_outside_packet').row, /counted: reads outside the packet by the 1 actor\(s\) judged, named with --packet-worker,/);
+    assert.match(row(everyone, 'reads_outside_packet').row, /counted: reads outside the packet by the 2 actor\(s\) judged,/);
+    ok('the watch-list row says how many actors were judged, and that they were named, since its session and worker counts cover every actor read');
     const namedOut = packetAudit(shared, '--packet-worker', dev);
     expect(namedOut, 1, 'violations'); assert.deepEqual(namedOut.out.reads_outside_packet.map((r) => r.actor), [dev]);
     ok('the worker named with --packet-worker that read outside the packet is reported');

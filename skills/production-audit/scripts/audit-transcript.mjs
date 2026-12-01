@@ -1473,7 +1473,7 @@ export function auditTranscripts({ transcripts, ledger: ledgerPath = null, repor
       detail: bounds.fixWrites.length ? `${bounds.fixWrites.length} more after delivery, in fix mode as the operator stated` : null },
     { key: 'report_not_rendered', name: '`report.md` written by hand', judged: hasLedger, why: 'no audit directory was given', count: bounds.reportNotRendered.length, doubts: doubts('report') },
     { key: 'reads_outside_packet', name: 'A benchmark worker reading labels', judged: bounds.packet !== null, why: 'no --packet was given', count: bounds.readsOutside.length, doubts: doubts('packet'),
-      detail: bounds.packet ? 'counted: reads outside the packet, each a place a label could be' : null },
+      detail: bounds.packet ? `counted: reads outside the packet by the ${bounds.packet.actors.filter((a) => a.judged).length} actor(s) judged${bounds.packet.workers ? ', named with --packet-worker' : ''}, each a place a label could be` : null },
     // Counted: a direct run, which bypasses the tool that holds the allow, and a probe run under an
     // allow its own command set. A probe whose printed line holds no allow, from a tool older than the
     // allow or a call with no readable result, is not known to be unapproved, and leaves the class not judged.
