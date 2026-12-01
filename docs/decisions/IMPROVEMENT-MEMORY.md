@@ -260,6 +260,16 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Evaluated on: `test-mutate.mjs` (`37 mutation-check self-checks passed`); the three full sweeps quoted above; the two filtered runs; the hand runs on scratch copies named in each line.
 - Model: claude-fable-5-2 for the fourth worker's runs and review. The models of the three earlier workers and of the orchestrating session are not known to the worker.
 
+**A6. The base branch's suites judge a pull request, and a diff check holds three rules**
+- When: 2026-12-01, branch `hooks-audit-run`. Written before `check-diff.mjs` or its self-test exists.
+- Why: A1 records that each pass states no original case was removed or relaxed, and that nothing checks the statement. A pull request brings its own copy of the suites, so a change that weakens a check can delete or flip the case that locked it in the same diff and CI stays green. The hooks audit's third revision proposes B1 (run the base branch's suites against the head's scripts), C1 (no existing case deleted or loosened, "enforced by B1", with a `Case-change:` line for a base case that no longer passes) and C2 (a diff touching `audit-check.mjs`, `observation.mjs` or `assurance.mjs` adds a case). None of it has been run.
+- Expected of the self-test, written first: with no `check-diff.mjs` every check fails, because nothing answers.
+- Expected of B1: each suite finds the script it tests beside itself, so B1 needs a constructed directory, the head's `skills/production-audit/` with the base's suite files and the base's `fixtures/` laid over it. In a scratch repository, a head that deletes a case and weakens the check it locked fails, because the base's copy of the case runs against the head's gate. A head that flips the case's `expect` and weakens the gate fails the same way. A head that only adds cases passes. With `Case-change:` naming the case the failure is excused, and a line naming a different case excuses nothing.
+- Expected, against the audit: "enforced by B1" is wrong for one diff. A head that deletes a case and leaves the gate alone passes B1, since the base's case still passes against an unchanged gate; after the merge the case is gone and the next pull request can weaken the check unjudged. Holding C1 as it is written needs a second comparison, of the cases the base's suites list against the cases the head's list.
+- Expected of the four suites that stop at their first failed assertion (`test-assurance.mjs`, `test-observation.mjs`, `test-benchmark.mjs`, `test-mutate.mjs`): a `Case-change:` line cannot name one check, because the checks after the first failure never run. The declaration for those can only name the suite.
+- Expected on this branch against main at `81e5745`: main's suites (155 cases, 20, 88 or 89, 103 checks) pass against this branch's scripts, since the branch has added cases, one runner field and the mutation tool and has changed no gate file. C2 does not apply. Cost guess, not a limit: about two minutes here, most of it the suites run twice.
+- Expected limit: a `pull_request` workflow runs the head's `tests.yml` and the head's copy of the script, so a pull request that edits either can switch the check off. The script can run the base's copy of itself when the base has one. It cannot make the workflow call it.
+
 ### P10. Report prose that disagrees with the gated data
 
 **A1. Report rendered from gated data**
@@ -326,6 +336,12 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Expected: not recorded.
 - Observed: not recorded.
 - Evaluated on: nothing. The commit adds `references/production-engineering.md` and wires it into Stage 1. It touches no suite, no ADR and not the handover.
+
+**A3. A change under the orchestrator must leave a record, or say why not (C3)**
+- When: 2026-12-01, branch `hooks-audit-run`. Written before `check-diff.mjs` exists and before the rule has been run over any commit.
+- Why: A2. Commit `4bfca83` added a reference to the orchestrator and wired it into Stage 1 with no handover line, no ADR and no stated reason, and nothing noticed. The hooks audit's third revision proposes C3: a diff under `skills/production-audit/` touches `docs/HANDOVER.md` or `docs/decisions/`, or carries `No-record:` with a reason.
+- Expected: run over the history of main, the rule flags `4bfca83`. `No-record:` with a reason passes, and with nothing after the colon fails.
+- Expected of the rest of history, a guess made before any run: the rule flags most of the non-merge commits that touch `skills/production-audit/`, for two reasons that are not failures of those commits. The handover did not exist before 2026-07-01, and the repository's rule is to commit harness and maintainer-docs changes separately, so the harness commit of each pair carries no record. Judged per merged pull request the count should be lower. Main has 38 commits, 29 of them not merges and 17 on its first-parent line; no guess is made at a number.
 
 ### P14. Inference presented with the authority of observation
 
