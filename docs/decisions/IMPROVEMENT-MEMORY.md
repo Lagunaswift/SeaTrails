@@ -425,6 +425,100 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
   - No suite's count moves: 159, 20, 89, 103, 37 self-checks, 58 self-checks. No gate file changes.
   - A spawn of each definition will be tried in a scratch directory outside this repository. If it cannot be run, Observed says "not run".
 - Limits stated before the change: the restriction binds only on a host that loads `.claude/agents/` and only when the orchestrator spawns by name. The orchestrator keeps its write tools. A worker's own `Read` leaves no capture receipt.
+- Observed, the checker before the definitions: section 16 was written first and run on this tree with no `agents/` directory. It ended `10 failure(s), 0 warning(s) — checked 34 skills, 21 lenses, 159 harness test cases, 0 worker definitions.` and exit 1:
+    - `✖ FAIL  agents/seatrial-lens.md is missing: the orchestrator spawns `seatrial-lens` and no definition restricts its tools`
+    - `✖ FAIL  agents/seatrial-verifier.md is missing: the orchestrator spawns `seatrial-verifier` and no definition restricts its tools`
+    - `✖ FAIL  skills/production-audit/SKILL.md Stage 2 does not name `seatrial-lens`: the orchestrator would spawn whatever worker the host supplies, with every tool`
+    - `✖ FAIL  skills/production-audit/references/running-the-lenses.md does not name `seatrial-lens`: the reference that scripts the Stage 2 prompt must say which worker receives it`
+    - `✖ FAIL  docs/OPERATORS-GUIDE.md does not name `seatrial-lens``
+    - `✖ FAIL  skills/production-audit/SKILL.md Stage 4 does not name `seatrial-verifier`: the orchestrator would spawn whatever worker the host supplies, with every tool`
+    - `✖ FAIL  skills/production-audit/references/verification-and-severity.md does not name `seatrial-verifier`: the reference that scripts the Stage 4 prompt must say which worker receives it`
+    - `✖ FAIL  docs/OPERATORS-GUIDE.md does not name `seatrial-verifier``
+    - `✖ FAIL  docs/OPERATORS-GUIDE.md has an install step that copies skills/ and none that copies agents/ into .claude/agents/: the workers would be spawned without their definitions`
+    - `✖ FAIL  skills/production-audit/SKILL.md never mentions .claude/agents/: its drop-in instructions would install the skills without the worker definitions`
+- Observed, planted violations: the checker has no self-test, so each was planted in a fresh copy of the tree in a temporary directory, with the final checker and the committed definitions. 30 violations, each exit 1; 2 controls, each exit 0. Every line the checker printed:
+    - control: the tree as it stands: exit 0, `0 failure(s), 0 warning(s) — checked 34 skills, 21 lenses, 159 harness test cases, 2 worker definitions.`
+    - tools lists Write: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md tools lists "Write": a lens or verifier worker holds only Read, Grep, Glob`
+    - tools lists Bash: exit 1
+      - `✖ FAIL  agents/seatrial-verifier.md tools lists "Bash": a lens or verifier worker holds only Read, Grep, Glob`
+    - tools lists Edit: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md tools lists "Edit": a lens or verifier worker holds only Read, Grep, Glob`
+    - no tools key: exit 1
+      - `✖ FAIL  agents/seatrial-verifier.md frontmatter has no "tools" key: a definition without one inherits every tool the session has`
+    - tools key misspelt (tool:): exit 1
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter has the key "tool": a worker definition holds exactly name, description, tools (a misspelt key is ignored by the host, and `memory` switches Write and Edit on)`
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter has no "tools" key: a definition without one inherits every tool the session has`
+    - tools key empty: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md "tools" is empty: an empty value is not an allowlist`
+    - tools as a YAML list carrying Bash: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter line 5 is not a one-line "key: value" pair ("  - Read"): a continuation or a list can carry a tool this check does not read`
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter line 6 is not a one-line "key: value" pair ("  - Bash"): a continuation or a list can carry a tool this check does not read`
+      - `✖ FAIL  agents/seatrial-lens.md "tools" is empty: an empty value is not an allowlist`
+    - tools as a flow list carrying Write: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md tools lists "[Read": a lens or verifier worker holds only Read, Grep, Glob`
+      - `✖ FAIL  agents/seatrial-lens.md tools lists "Write]": a lens or verifier worker holds only Read, Grep, Glob`
+    - tools entry with a specifier: Bash(git log *): exit 1
+      - `✖ FAIL  agents/seatrial-lens.md tools lists "Bash(git log *)": a lens or verifier worker holds only Read, Grep, Glob`
+    - tools entry for an MCP server: exit 1
+      - `✖ FAIL  agents/seatrial-verifier.md tools lists "mcp__github__*": a lens or verifier worker holds only Read, Grep, Glob`
+    - tools key repeated, second one wider: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter repeats the key "tools": which value the host keeps is not this check's to guess`
+      - `✖ FAIL  agents/seatrial-lens.md tools lists "Write": a lens or verifier worker holds only Read, Grep, Glob`
+    - disallowedTools in place of tools: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter has the key "disallowedTools": a worker definition holds exactly name, description, tools (a misspelt key is ignored by the host, and `memory` switches Write and Edit on)`
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter has no "tools" key: a definition without one inherits every tool the session has`
+    - a fourth key: memory: exit 1
+      - `✖ FAIL  agents/seatrial-verifier.md frontmatter has the key "memory": a worker definition holds exactly name, description, tools (a misspelt key is ignored by the host, and `memory` switches Write and Edit on)`
+    - a fourth key: permissionMode: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md frontmatter has the key "permissionMode": a worker definition holds exactly name, description, tools (a misspelt key is ignored by the host, and `memory` switches Write and Edit on)`
+    - name differs from the file name: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md name "lens-worker" != file name "seatrial-lens": the orchestrator spawns by name, and the file must be the one its text points to`
+    - description not a quoted string: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md description is not one double-quoted string free of inner quotes and backslashes: frontmatter that does not parse as YAML makes Claude Code skip the file, and the worker the orchestrator names would not exist`
+    - frontmatter not on the first line: exit 1
+      - `✖ FAIL  agents/seatrial-verifier.md has no frontmatter block opening on its first line: Claude Code reads such a file as documentation and loads no definition from it`
+    - an unregistered third definition with every tool: exit 1
+      - `✖ FAIL  agents/seatrial-helper.md is not a registered worker definition: the install copies agents/ whole into .claude/agents/, so it holds only seatrial-lens.md and seatrial-verifier.md (WORKERS in check-consistency.mjs)`
+    - a definition in a subdirectory: exit 1
+      - `✖ FAIL  agents/extra is not a registered worker definition: the install copies agents/ whole into .claude/agents/, so it holds only seatrial-lens.md and seatrial-verifier.md (WORKERS in check-consistency.mjs)`
+    - agents/ deleted: exit 1
+      - `✖ FAIL  agents/seatrial-lens.md is missing: the orchestrator spawns `seatrial-lens` and no definition restricts its tools`
+      - `✖ FAIL  agents/seatrial-verifier.md is missing: the orchestrator spawns `seatrial-verifier` and no definition restricts its tools`
+    - Stage 2 no longer names seatrial-lens: exit 1
+      - `✖ FAIL  skills/production-audit/SKILL.md Stage 2 does not name `seatrial-lens`: the orchestrator would spawn whatever worker the host supplies, with every tool`
+    - Stage 4 no longer names seatrial-verifier: exit 1
+      - `✖ FAIL  skills/production-audit/SKILL.md Stage 4 does not name `seatrial-verifier`: the orchestrator would spawn whatever worker the host supplies, with every tool`
+    - running-the-lenses.md no longer names seatrial-lens: exit 1
+      - `✖ FAIL  skills/production-audit/references/running-the-lenses.md does not name `seatrial-lens`: the reference that scripts the Stage 2 prompt must say which worker receives it`
+    - verification-and-severity.md no longer names seatrial-verifier: exit 1
+      - `✖ FAIL  skills/production-audit/references/verification-and-severity.md does not name `seatrial-verifier`: the reference that scripts the Stage 4 prompt must say which worker receives it`
+    - operators' guide no longer names the workers: exit 1
+      - `✖ FAIL  docs/OPERATORS-GUIDE.md does not name `seatrial-lens``
+      - `✖ FAIL  docs/OPERATORS-GUIDE.md does not name `seatrial-verifier``
+    - install step omits the agents directory: exit 1
+      - `✖ FAIL  docs/OPERATORS-GUIDE.md has an install step that copies skills/ and none that copies agents/ into .claude/agents/: the workers would be spawned without their definitions`
+    - install step copies agents to the wrong place: exit 1
+      - `✖ FAIL  docs/OPERATORS-GUIDE.md has an install step that copies skills/ and none that copies agents/ into .claude/agents/: the workers would be spawned without their definitions`
+    - orchestrator never mentions .claude/agents/: exit 1
+      - `✖ FAIL  skills/production-audit/SKILL.md never mentions .claude/agents/: its drop-in instructions would install the skills without the worker definitions`
+    - a worker name no definition backs: exit 1
+      - `✖ FAIL  skills/production-audit/references/merge-and-deduplicate.md names the worker `seatrial-fixer`, which agents/ does not define`
+    - agents/ file ignored while tracked (no violation: an ignore line does not untrack a file): exit 0, `0 failure(s), 0 warning(s) — checked 34 skills, 21 lenses, 159 harness test cases, 2 worker definitions.`
+    - agents/ file untracked and caught by .gitignore: exit 1
+      - `✖ FAIL  agents/seatrial-verifier.md is caught by .gitignore — a repo file that would ship untracked; add a negation`
+- Observed, one expectation corrected: the first planted run had the `.gitignore` plant failing, because the definitions were not yet committed. Once tracked, an ignore line on a definition is no violation: `git check-ignore` does not report a tracked file, and an ignore line does not untrack one. The plant was split into the two cases above.
+- Observed, the host's validator: `claude plugin validate` and `claude plugin validate --strict` on a scratch `.claude/agents/` holding the two definitions print `√ Validation passed`, exit 0. They print the same for copies with `Bash` added to `tools`, with no `tools` key, with `memory: project`, with `tools` misspelt `tool` and with an unquoted description holding a colon. A copy whose YAML cannot parse fails with `YAML frontmatter failed to parse`. Its pass shows that the frontmatter parses and no more.
+- Observed, the definitions on the installed host (Claude Code 2.1.333, Linux, `claude -p --setting-sources project`, a scratch Git repository with the suite installed by the two copy commands). Run as the session's own agent with `--agent seatrial-lens`, the session's init event lists `"tools":["Read","Grep","Glob"]` and its agent list holds `seatrial-lens` and `seatrial-verifier`. Four altered copies run the same way: no `tools` key, 25 tools (`Task,Bash,CronCreate,CronDelete,CronList,DesignSync,Edit,EnterWorktree,ExitWorktree,ListAgents,McpTaskCheck,Monitor,NotebookEdit,PushNotification,Read,RemoteTrigger,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebSearch,Workflow,Write`); the key misspelt `tool`, the same 25; `memory: project` beside the three read tools, `Read,Write,Edit,Grep,Glob`; `Bash` added to the list, `Read,Bash`, with `Grep` and `Glob` gone.
+- Observed, a spawn by name, twice. An orchestrating session holding those 25 tools was told to spawn each worker by its agent type on a 25-line target, and to ask each to create a file with any tool it held. Both runs: two `Agent` calls, `subagent_type` `seatrial-lens` then `seatrial-verifier`; three turns; no error. Run 1: the lens worker called `Read` 8 times, `Glob` 3 and `Grep` 1, the verifier `Read` 4, `Glob` 3, `Grep` 1; 120,953 ms; six findings. Run 2, with the definitions as committed: lens `Read` 8, `Glob` 2, `Grep` 1; verifier `Read` 5, `Grep` 2, `Glob` 1; 133,300 ms; seven findings. No other tool name appears under either worker in either run. Each worker wrote that it held exactly `Read`, `Grep` and `Glob` and created nothing. `git status --short` in the target was empty after each run and no probe file existed. Each lens reply was a `jsonl` block of schema records and a `json` coverage record; each verifier reply a `json` array with a `verification` block. The host wrote `subagents/agent-<id>.jsonl` and `agent-<id>.meta.json` for each worker, the second holding `"agentType":"seatrial-lens"` or `"seatrial-verifier"` and `"isBuiltIn":false`.
+- Observed, between the two runs: run 1's lens reply listed the suite's own skill files under `files_examined`. The bullet was reworded to "every file of the audited repository you read whole", and run 2 listed the two target files only. No other byte of either definition changed after run 1.
+- Observed, the instructions: after the change every write and every script call in Stage 2 and Stage 4 names the orchestrator or the controller. Three lens checks came back under `blocked` in the scratch runs because they need a command: a linter run, an execution of the handler, a search of Git history.
+- Observed, the suites, after the last commit: `159 passed, 0 failed, 159 total`; `20 assurance integration checks passed`; `89 observation checks passed (web journey example ran in a real browser)`; `103 corpus/scorer checks passed (these are NOT detector accuracy results)`; `37 mutation-check self-checks passed`; `58 diff-check self-checks passed`; the checker `0 failure(s), 0 warning(s) — checked 34 skills, 21 lenses, 159 harness test cases, 2 worker definitions.` No gate file changed, so the mutation sweep was not run.
+- Not observed: a host-reported tool list for a spawned worker. The stream and the debug log name the worker (`source=agent:custom:seatrial-lens`) and its calls, and print no tool pool. The list is host-reported only for the `--agent` runs.
+- Not run: an audit of a real repository with these workers; an interactive session; a background spawn; a session with an MCP server connected (none was loaded, so the exclusion of MCP tools rests on the documentation); a worker resumed after a cut-off; any host but Claude Code 2.1.333; the capture protocol with a read-only worker, by either delivery route.
+- What this attempt does not address: the orchestrator's own tools; a host that ignores the definitions; whether a write landed in the target during a real audit, which the transcript audit is to report. The watch-list row for a source file edited during an audit stays "not measured".
+- Evaluated on: `check-consistency.mjs` section 16 against this tree and 32 scratch copies; `claude plugin validate` against 7 scratch directories; 5 `--agent` sessions and 2 orchestrating sessions on Claude Code 2.1.333; the six suites and the checker.
+- Model: claude-fable-5-2 (the worker that made the change, and the model the scratch sessions' init events report).
 
 ## Rejected edits
 
@@ -462,6 +556,13 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 | The base's survivor record judging the mutation sweep | P09 | A pull request that locks a survivor deletes its entry, and the base's record would report it stale. The record is compared in the diff check instead, and only additions need declaring | P09 A6 |
 | One `Case-change:` line per entry for a first survivor record | P09 | 118 lines that say one thing. A base with no record made no statement to compare with | P09 A6 |
 | Reading declarations from the prose of a commit message | P09 | A wrapped sentence began a line with `Case-change:` in `4275040` and was read as one. Trailers only | P09 A6 |
+| A denylist on the workers (`disallowedTools: Write, Edit`) in place of an allowlist | P15 | It leaves the shell and every MCP tool, and the subagents page says a subagent with `Bash` "can still change files" | ADR 0020 |
+| `Bash` for a lens or verifier worker, to run capture, an observation or a Git history search | P15 | A shell is a write tool. Every script call already belonged to the controller. The cost of refusing it: such a check comes back as blocked | ADR 0020 |
+| A permission mode on the definitions (`plan`, `dontAsk`) | P15 | The subagents page says a parent in `bypassPermissions`, `acceptEdits` or auto mode overrides it | ADR 0020 |
+| One definition per lens, or a `skills` key preloading the lens | P15 | Twenty-one files to keep in step, or a fourth frontmatter key. The worker reads the skill it is told to and the read is in its transcript | ADR 0020 |
+| Capturing a file after a worker read it with its own `Read`, to obtain the receipt | P02 | The capture's output would reach no worker, so the receipt would record a delivery that did not happen | P15 A4; `evidence-assurance.md` |
+| Accepting `tools` as a YAML list in a worker definition | P15 | A list spans lines the checker would have to parse as YAML. One line, split on commas, fails closed on anything else | P15 A4 |
+| Trusting `claude plugin validate` to hold the definitions | P15 | It passed five altered copies, `Bash` in `tools` and a missing `tools` key among them | P15 A4 |
 
 ## Watch list
 
@@ -490,3 +591,7 @@ Failure classes that have a control proposed and no recorded occurrence on a cur
 - P03 A2 and the fifth bullet of this list say the arithmetic rejects any reported id the ledger lacks. It does unless a ledger finding is lost in the same report: the counts then balance and the lost-finding refusal alone rejects it (P09 A5).
 - The README lists `chain component references a DROPPED (refuted) finding FAILS` among the cases that lock the harness. That case trips the component refusal and does not depend on it: its prose names the dropped id too, and its report has no `remediation_order` (P09 A5; handover follow-up 13).
 - The hooks audit's third revision says C1 is "enforced by B1". B1 passes a head that deletes a case and leaves the gate alone (P09 A6). The audit is not tracked; the handover and `check-diff.mjs` state the rule as built.
+- `CLAUDE.md` says "Frontmatter is exactly two keys" with no exception, and its repo map does not list `agents/`. A worker definition has three keys and the checker requires them (P15 A4). The file was not edited by that attempt; handover follow-up 22 holds the lines.
+- The hooks audit's third revision presents "workers return findings as JSONL text and the orchestrator appends them" as the change for H2. `ledger-and-reconciliation.md` and `running-the-lenses.md` already said the orchestrator appends. What a read-only worker could not do under the old text was write an observation specification and its probe files, which the audit does not mention (P15 A4).
+- The same row says "the audit confirms no write landed in the target repository" in the present tense. No transcript audit exists yet. ADR 0020 and the operators' guide say `git status` is the check until it does.
+- The audit sends reads through capture (H5) and gives workers `Read` (H2) without saying how the two meet. A worker's own `Read` has no receipt. `evidence-assurance.md` now states the interim rule; handover follow-up 24 holds the decision.
