@@ -70,6 +70,15 @@ node .claude/skills/production-audit/scripts/render-report.mjs audit/ --repo . -
 
 Gate first, render second, always with `--repo`. Never hand-write or hand-edit `report.md` — every count in it is computed from the gated `report.json` so the prose cannot diverge. The report is not delivered until the gate exits 0.
 
+The gate reads the ledger as it finds it. To check what went into it, audit the session transcripts first and hand the gate the result:
+
+```bash
+node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts <session.jsonl or its directory> --audit-dir audit/ --out /external/evidence/transcript-audit.json
+node .claude/skills/production-audit/scripts/audit-check.mjs audit/ --repo . --transcript-audit /external/evidence/transcript-audit.json
+```
+
+Claude Code 2.1.333 kept a project's sessions under `~/.claude/projects/`, each with its workers in `<session>/subagents/`; the script is told the path and does not look for it. It exits 0 when every finding a worker returned is in the ledger and every write to the ledger was an append, 1 when a finding was lost or the ledger was rewritten, and 2 (**unverified**) when it could not judge: a Claude Code version it does not know, a reply with no `jsonl` block, a command on the ledger it cannot classify. Unverified is not a pass, and the gate fails on it. Run it yourself, after the run, and keep the output outside the audit directory: an orchestrator that runs it is marking its own work. `references/ledger-and-reconciliation.md` has the contract and the limits (ADR 0021).
+
 ### When the gate fails
 
 The failure messages name the invariant. The common ones:
@@ -78,6 +87,10 @@ The failure messages name the invariant. The common ones:
 |---|---|---|
 | unverified critical/high | Stage 4 didn't reach it | verify it against the code, or cap it at medium with a note |
 | lost finding / reconciliation mismatch | a raw id has no disposition | decide: reported, merged (record in survivor's `merged_from`), or dropped (with reason) |
+| transcript audit: … not in the ledger — a lost finding | a worker returned it and it was never appended | append the record the message prints, verify it like any other, re-run the transcript audit |
+| transcript audit: … not an append | the ledger was rewritten during the run | compare the ledger with the workers' replies in the output's `returned` list; restore anything missing; create with `>>` or `Write` and append with `>>` next time |
+| transcript audit: could not judge | the audit was unverified | read the reason: an unknown Claude Code version needs the parser updated; a reply with no block needs the lens re-run |
+| transcript audit: computed for a different ledger | the ledger changed after the audit ran | run `audit-transcript.mjs` again |
 | severity laundering | report severity < ledger severity, silently | either restore the severity or record the calibration (`verifier_disagreed: true` + note) |
 | junk evidence | "verified" without quoted code | quote the actual code: file:line or a backtick span, ≥12 chars |
 | category not plausible for lens | mis-binned finding | file it under a category the lens owns (see `LENS_CATEGORIES`) |

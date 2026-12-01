@@ -23,7 +23,7 @@ The harness is the audit's trust anchor: `README.md` publicly claims that weaken
 
 - **Registration constants** (top of file): `LENSES`, `CATEGORIES`, `SEVERITIES`, `CONFIDENCE`, `VSTATUS`, `LENS_CATEGORIES` (category ownership), `LENS_PREFIXES` (prefix ownership). Adding a lens edits these — see `.claude/skills/add-lens/`.
 - **Shape regexes**: `ID_RE` (`/^[A-Z0-9]+-\d{3,}$/`, validates ids), `EVIDENCE_LOC` + `EVIDENCE_CODE` + `hasRealEvidence` (the ≥12-char verified-evidence standard), `FINDING_ID_IN_TEXT` (extracts finding ids from chain *prose*). **`FINDING_ID_IN_TEXT` must extract every *registered* prefix shape that `ID_RE` validates** — the historical bug here was digit-bearing prefixes (`A11Y-001`, `SOC2-001`, `I18N-001`) validating fine in id fields but evading the prose scan. There is a test case locking this now; keep it in mind for any prefix-shape change.
-- **Check functions**, one invariant each: `checkSchema`, `checkSeverityVerification`, `checkPostVerification`, `checkReconciliation`, `checkSeverityLaundering`, `checkChains` (components, prose refs, severity_basis, root_cause), `checkRollCall`, `checkComplianceDuty` (+ `REGULATED_CLASS_RE`), `checkCoverage`, `checkRemediationOrder`, `checkEvidenceFiles` (`--repo` mode), `checkProse` (+ `SLOP_HARD`/`SLOP_WARN`). Note the invariant numbering in comments is non-monotonic in source order (8 sits before 7); call order at the bottom of the file is what runs.
+- **Check functions**, one invariant each: `checkSchema`, `checkSeverityVerification`, `checkPostVerification`, `checkReconciliation`, `checkSeverityLaundering`, `checkChains` (components, prose refs, severity_basis, root_cause), `checkRollCall`, `checkComplianceDuty` (+ `REGULATED_CLASS_RE`), `checkCoverage`, `checkRemediationOrder`, `checkEvidenceFiles` (`--repo` mode), `checkProse` (+ `SLOP_HARD`/`SLOP_WARN`), `checkTranscriptAudit` (`--transcript-audit`: the output of `audit-transcript.mjs`, bound to the ledger by SHA-256; the gate never opens a transcript). Note the invariant numbering in comments is non-monotonic in source order (8 sits before 7); call order at the bottom of the file is what runs.
 - **Observation checks** live in `observation.mjs`, not `audit-check.mjs`: `checkObservations` (chain, stored-artefact hashes, search replay, result re-derivation, accounting, basis support, conflicts) and `claimsObservations` (what a legacy report may not say). `audit-check.mjs` calls them after `checkAssurance` and validates `verification.basis` and observation ids in `checkSchema`. Their cases are in `test-observation.mjs` (records and gate, end to end) and the evidence-kind cases at the end of `run-tests.mjs` (legacy path). The gate must never execute a probe: it replays searches and re-hashes stored bytes.
 - **fail() vs warn()**: `fail` blocks (exit 1), `warn` prints. Promoting a warn to a fail is a behaviour change — attack-first, and update the case that documented it as a warn (coverage went through exactly this promotion).
 - **Exit codes**: 0 = all hard invariants hold; 1 = ≥1 failure; 2 = bad input. Scripts and CI depend on these — never repurpose them.
@@ -31,6 +31,8 @@ The harness is the audit's trust anchor: `README.md` publicly claims that weaken
 ## Map of run-tests.mjs
 
 Each case is `{ name, expect: 'pass' | 'fail', ledger: [findings...], report: {...} }` (or `rawReport` for malformed-JSON cases). Builders: `finding(overrides)` — a minimal valid finding (SEC-001, code-audit, security, medium, unverified) — and `report(overrides)`; `GOOD_EVIDENCE` is the canonical passing evidence string. The runner writes each case to a temp dir, spawns the real harness (`spawnSync`), and compares exit codes. No mocks: the suite tests the shipped artifact.
+
+A case's `args` is a list, or a function of the case directory when an option names a file the case's `setup` wrote (the `--transcript-audit` cases).
 
 A failing case may add `failureIncludes` (a string or an array of strings): the gate must exit 1 and print that text among its hard failures. Use it when another check rejects the same input, because deleting the check you mean to lock then moves no exit code. `checkPostVerification` is the standing example: `checkSeverityVerification` fails every input it fails. To prove a case locks its check, delete the check in a scratch copy of `scripts/` and watch that case flip.
 
@@ -69,6 +71,7 @@ The renderer computes everything from `report.json` — keep it that way: no new
 node skills/production-audit/scripts/run-tests.mjs      # every case, expected exit codes, 0 failed
 node skills/production-audit/scripts/mutate-gate.mjs    # every refusal removed in turn; 0 new, 0 stale
 node skills/production-audit/scripts/test-mutate.mjs    # only if you changed mutate-gate.mjs
+node skills/production-audit/scripts/test-transcript.mjs  # if you changed audit-transcript.mjs or the gate's --transcript-audit check
 node .claude/skills/release-check/scripts/check-consistency.mjs
 node .claude/skills/release-check/scripts/check-diff.mjs --base main   # after committing: main's cases against your gate
 ```
