@@ -18,8 +18,8 @@
 // both kinds and lets the gate re-derive every stored conclusion. The gate
 // replays searches and re-hashes probe artefacts; it never executes a probe.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, appendFileSync,
-  symlinkSync, readdirSync, statSync, chmodSync } from 'node:fs';
-import { resolve, join, dirname, basename, isAbsolute } from 'node:path';
+  symlinkSync, readdirSync, statSync, chmodSync, realpathSync } from 'node:fs';
+import { resolve, join, dirname, basename, isAbsolute, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -202,6 +202,28 @@ function runArm(spec, snapshot, probeBytes, store) {
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
+// ---- who decides that a probe runs --------------------------------------------
+// Executing target code is the operator's decision, made before the session starts. The allow is
+// SEATRIAL_ALLOW_PROBES in this process's environment: an absolute directory that holds the audited
+// repository. It is read here, where the probe runs, and never from stdin. An agent with a shell
+// can set it too; the session transcript then shows the command that did (observation-contract.md).
+export const ALLOW = 'SEATRIAL_ALLOW_PROBES';
+export function probeAllow(repo) {
+  const value = process.env[ALLOW];
+  let why = null;
+  if (!value) why = `${ALLOW} is not set`;
+  else if (!isAbsolute(value)) why = `${ALLOW} must be an absolute directory, and is ${JSON.stringify(value)}`;
+  else {
+    let dir = null;
+    try { dir = statSync(value).isDirectory() ? realpathSync(value) : null; } catch { /* reported below */ }
+    const rel = dir === null ? null : relative(dir, realpathSync(repo));
+    if (dir === null) why = `${ALLOW} names no directory (${value})`;
+    else if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) why = `${ALLOW} allows ${value}, which does not hold ${repo}`;
+  }
+  if (why) throw Error(`probe refused: ${why}. Whether target code may run here is the operator's decision: set ${ALLOW} to the repository, or a directory above it, in the environment that starts the session. Nothing was executed.`);
+  return { source: ALLOW, value };
+}
+
 // ---- record an observation (controller side) ---------------------------------
 export function observe(repo, directory, specPath) {
   const dir = resolve(directory), specDir = dirname(resolve(specPath));
@@ -238,6 +260,7 @@ export function observe(repo, directory, specPath) {
         body.execution = { ...base, result: 'unavailable', reason: spec.unavailable, control_status: 'absent' };
         mkdirSync(store, { recursive: true });
       } else {
+        probeAllow(repo);
         const probeBytes = spec.probe.files.map(f => ({ name: basename(f), bytes: readFileSync(resolve(specDir, f)) }));
         const control = (spec.control?.replace || []).map(e => ({ file: e.file, bytes: readFileSync(resolve(specDir, e.with)) }));
         for (const c of control) if (hash(c.bytes) === manifest.files.find(f => f.file === c.file).sha256) throw Error(`control replacement for ${c.file} is identical to the source`);

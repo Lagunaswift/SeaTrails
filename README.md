@@ -70,9 +70,9 @@ chain component references a DROPPED (refuted) finding FAILS
 ```
 
 Weakening the harness is meant to flip a test, and CI measures where it does.
-`mutate-gate.mjs` makes 254 single removals from the gate
-(18 whole check functions, 236 failure sites) and runs the suites against each:
-136 flip a test and 118 flip nothing. Each of the 118 is recorded with a reason
+`mutate-gate.mjs` makes 255 single removals from the gate
+(18 whole check functions, 237 failure sites) and runs the suites against each:
+137 flip a test and 118 flip nothing. Each of the 118 is recorded with a reason
 in `mutation-survivors.json` and is a case still to be written. CI fails on a
 survivor that is not recorded, and on a recorded one that a case has since
 locked. On a pull request CI also runs the base branch's suites against the

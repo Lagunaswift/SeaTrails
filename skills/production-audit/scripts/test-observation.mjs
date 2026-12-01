@@ -16,10 +16,10 @@
 // Every rejection below is evidence that is missing, stale, altered,
 // inapplicable or contradicted. The gate must fail closed on each.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { hash, canonical, findingHash } from './assurance.mjs';
@@ -27,6 +27,10 @@ import { observe, changedLines } from './observation.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'seatrial-observation-'));
+// A probe runs only under the operator's allow (observation-contract.md, "Who decides that a probe
+// runs"). Every repository this suite probes is built under root, so its run carries an allow for
+// root. The checks of the allow itself set, replace or remove it per call.
+process.env.SEATRIAL_ALLOW_PROBES = root;
 let count = 0;
 const ok = (name) => { count++; if (process.env.VERBOSE) console.log(`✔  ${name}`); };
 
@@ -398,6 +402,79 @@ step('state kept in the probe directory', 'fresh', again ? 'stale' : 'fresh');\n
     writeFileSync(join(repo, 'src/redirect.mjs'), VULNERABLE);
     const cli = spawnSync(process.execPath, [join(here, 'observe.mjs'), repo, s.evidence], { encoding: 'utf8' });
     assert.equal(cli.status, 2); assert.match(cli.stderr, /usage/); ok('the command refuses incomplete arguments');
+  }
+  // ---- a probe runs only where the operator allowed execution ------------------------
+  {
+    const s = scenario();
+    const marker = join(root, 'marker.txt');
+    const MARKER_PROBE = `${PREAMBLE}appendFileSync(process.env.MARKER, 'ran\\n');\nstep('the allow reaches the probe', 'absent', process.env.SEATRIAL_ALLOW_PROBES ?? 'absent');\n`;
+    let specs = 0;
+    const write = (spec) => { const dir = join(root, `allow-spec-${++specs}`); mkdirSync(dir); writeFileSync(join(dir, 'probe.mjs'), MARKER_PROBE); writeFileSync(join(dir, 'spec.json'), JSON.stringify(spec)); return join(dir, 'spec.json'); };
+    const PROBE_SPEC = { kind: 'execution', surface: 'process', fidelity: 'real', actor: 'verifier', subject: 'exploratory', claim: 'The probe runs.', targets: ['src/quota.mjs'],
+      probe: { files: ['probe.mjs'], command: [process.execPath, '{probe}/probe.mjs'] }, env: { MARKER: marker } };
+    const probeSpec = write(PROBE_SPEC);
+    const envWith = (allow) => { const env = { ...process.env }; delete env.SEATRIAL_ALLOW_PROBES; if (allow !== undefined) env.SEATRIAL_ALLOW_PROBES = allow; return env; };
+    const cli = (allow, spec = probeSpec) => spawnSync(process.execPath, [join(here, 'observe.mjs'), repo, s.evidence, spec], { encoding: 'utf8', env: envWith(allow) });
+    const nothingRan = (name, res, why) => {
+      assert.equal(res.status, 2, `${name}: ${res.stdout}${res.stderr}`); assert.equal(res.stdout, '', name);
+      assert.match(res.stderr, /^probe refused: .*SEATRIAL_ALLOW_PROBES.*Nothing was executed\.\n$/, name); assert.match(res.stderr, why, name);
+      assert.match(res.stderr, /the operator's decision: set SEATRIAL_ALLOW_PROBES to the repository, or a directory above it, in the environment that starts the session/, name);
+      assert.equal(existsSync(marker), false, `${name}: the probe ran`);
+      assert.equal(existsSync(join(s.evidence, 'observations.jsonl')), false, name); assert.equal(existsSync(join(s.evidence, 'observations')), false, name);
+      ok(`no operator allow, ${name}: the probe is refused, nothing is executed and nothing is recorded`);
+    };
+    mkdirSync(join(root, 'elsewhere')); mkdirSync(join(root, 'rep'));
+    writeFileSync(join(root, 'a-file'), '');
+    nothingRan('the variable unset', cli(undefined), /SEATRIAL_ALLOW_PROBES is not set/);
+    nothingRan('the variable empty', cli(''), /SEATRIAL_ALLOW_PROBES is not set/);
+    nothingRan('a relative directory', cli('repo'), /must be an absolute directory, and is "repo"/);
+    nothingRan('a directory that does not exist', cli(join(root, 'no-such-directory')), /names no directory/);
+    nothingRan('a file, not a directory', cli(join(root, 'a-file')), /names no directory/);
+    nothingRan('a directory that does not hold the repository', cli(join(root, 'elsewhere')), /elsewhere, which does not hold/);
+    nothingRan('a directory whose name the repository\'s path only begins with', cli(join(root, 'rep')), /rep, which does not hold/);
+    nothingRan('the repository\'s own source directory, which sits below the repository', cli(join(repo, 'src')), /src, which does not hold/);
+    nothingRan('an allow given as a flag value', cli('1'), /must be an absolute directory, and is "1"/);
+    {
+      delete process.env.SEATRIAL_ALLOW_PROBES;
+      try { assert.throws(() => observe(repo, s.evidence, probeSpec), /^Error: probe refused: SEATRIAL_ALLOW_PROBES is not set/); } finally { process.env.SEATRIAL_ALLOW_PROBES = root; }
+      assert.equal(existsSync(marker), false); assert.equal(existsSync(join(s.evidence, 'observations.jsonl')), false);
+      ok('no operator allow, observe() imported and called in-process: the same refusal, and nothing is executed');
+    }
+    // The nearest legitimate inputs: what executes nothing needs no allow.
+    const search = cli(undefined, write({ kind: 'search', actor: 'verifier', subject: 'exploratory', claim: 'The quota guard exists.', targets: ['src/quota.mjs'], search: { pattern: 'state\\.count >= limit', expect: 'present' } }));
+    assert.equal(search.status, 0, search.stderr); assert.deepEqual([JSON.parse(search.stdout).kind, JSON.parse(search.stdout).holds, 'approval' in JSON.parse(search.stdout)], ['search', true, false]);
+    ok('no operator allow: a search executes nothing and is recorded, with no approval printed');
+    const unavailable = cli(undefined, write({ kind: 'execution', surface: 'game', fidelity: 'real', actor: 'verifier', subject: 'exploratory', claim: 'The build runs.', targets: ['src/quota.mjs'], unavailable: 'No build of the game runs here.' }));
+    assert.equal(unavailable.status, 0, unavailable.stderr); assert.deepEqual([JSON.parse(unavailable.stdout).result, 'approval' in JSON.parse(unavailable.stdout)], ['unavailable', false]); assert.equal(existsSync(marker), false);
+    ok('no operator allow: a probe recorded as unavailable executes nothing and is recorded');
+    // With the allow, the probe runs, and the line printed for the transcript says by what allow.
+    const allowed = cli(repo);
+    assert.equal(allowed.status, 0, allowed.stderr);
+    const line = JSON.parse(allowed.stdout);
+    assert.deepEqual([line.id, line.result, line.approval], ['OBS-003', 'conforms', { source: 'SEATRIAL_ALLOW_PROBES', value: repo }]);
+    assert.equal(readFileSync(marker, 'utf8'), 'ran\n');
+    ok('an operator allow naming the repository: the probe runs, conforms, and the printed line carries the allow\'s source and value');
+    assert.equal('approval' in JSON.parse(readFileSync(join(s.evidence, 'observations.jsonl'), 'utf8').trim().split('\n').pop()), false);
+    ok('the allow is printed, not recorded: the observation record\'s format is unchanged');
+    assert.equal(cli(root).status, 0); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\n');
+    symlinkSync(root, join(root, 'link-to-root'));
+    const linked = cli(join(root, 'link-to-root'));
+    assert.equal(linked.status, 0, linked.stderr); assert.equal(JSON.parse(linked.stdout).approval.value, join(root, 'link-to-root')); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\nran\n');
+    ok('an operator allow naming a directory above the repository, directly or through a link, runs the probe');
+    // No path prompts: with stdin held open and nothing written to it, the tool still finishes.
+    const held = (allow) => new Promise((done, failed) => {
+      const child = spawn(process.execPath, [join(here, 'observe.mjs'), repo, s.evidence, probeSpec], { env: envWith(allow), stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '', err = '';
+      child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { err += d; });
+      const guard = setTimeout(() => { child.kill('SIGKILL'); failed(Error(`observe.mjs was still running after 60 s with stdin open (allow ${allow ?? 'unset'}): it is waiting for an answer`)); }, 60000);
+      child.on('close', (status) => { clearTimeout(guard); done({ status, out, err }); });
+    });
+    const refusedOpen = await held(undefined);
+    assert.equal(refusedOpen.status, 2); assert.match(refusedOpen.err, /^probe refused/); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\nran\n');
+    const ranOpen = await held(repo);
+    assert.equal(ranOpen.status, 0, ranOpen.err); assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\nran\nran\n');
+    for (const file of ['observe.mjs', 'observation.mjs']) assert.doesNotMatch(readFileSync(join(here, file), 'utf8'), /process\.stdin|readline|\/dev\/tty/, file);
+    ok('no path prompts: with stdin held open the tool refuses, or runs the probe, and exits; neither file reads stdin or a terminal');
   }
   // ---- web journey example (needs the controller's browser library) -------------------
   let browser = 'skipped: no browser library resolves in this environment';
