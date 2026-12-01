@@ -70,6 +70,14 @@ node .claude/skills/production-audit/scripts/render-report.mjs audit/ --repo . -
 
 Gate first, render second, always with `--repo`. Never hand-write or hand-edit `report.md` — every count in it is computed from the gated `report.json` so the prose cannot diverge. The report is not delivered until the gate exits 0.
 
+Before you hand the report over, and again wherever it is received, check the file:
+
+```bash
+node .claude/skills/production-audit/scripts/render-report.mjs audit/ --repo . --assurance /external/evidence/run-01 --verify
+```
+
+It renders again with the same options and compares the result byte for byte with `audit/report.md`, writing nothing: exit 0 when they are equal, 1 when they differ (the message names the first line) or the gate fails, 2 when a file cannot be read. Use the options you rendered with, the repository at the audited commit and the same evidence directory; other inputs fail without anyone having edited the file. Run it with no redirect: `> audit/report.md` would empty the file first. A CI job that holds those three can run the same command; this repository's CI runs it only through the `verify:` cases of `run-tests.mjs`, because no audit output is committed. `references/report-format.md`, "Verifying a delivered `report.md`", has the contract.
+
 The gate reads the ledger as it finds it. To check what went into it, audit the session transcripts first and hand the gate the result:
 
 ```bash
@@ -96,6 +104,7 @@ The failure messages name the invariant. The common ones:
 | transcript audit: a write landed in the target repository while the audit was in report mode | the session, or a worker with a shell, changed a file outside the audit directory | read the output's `target_writes` for the file and the actor; restore it from Git; if the write came after delivery and the user had chosen fix mode, run the transcript audit again with `--fix-mode` |
 | transcript audit: report.md was written by something other than render-report.mjs | `Write`, `Edit`, `cp`, `tee` or another script wrote it, or it was edited after a render | render again, with the renderer's output redirected straight onto `report.md`, and run the transcript audit again |
 | transcript audit: a benchmark worker read outside its packet | the output was made with `--packet` and a worker left it | the run was not blind; discard it, or name the directory with `--packet-also` if the worker was meant to read it |
+| `render-report.mjs --verify`: report.md differs from the render of report.json | the file was edited or converted after the render, `report.json` changed since, or the verify was run with other options or inputs than the render | render again onto `report.md` with the delivery options; if the message says line endings or the final newline, find what converted the file and keep its bytes |
 | `observe.mjs`: probe refused: SEATRIAL_ALLOW_PROBES … | the session was started without the allow, or with one for another directory; nothing ran and nothing was recorded | decide whether the target may run here. If it may, start the session again with the variable set to the repository; if not, record the probe as `unavailable` |
 | assurance: receipt … is not backed by the host's record | a receipt names a file its actor did not read whole, or an actor the transcripts do not hold | register receipts under the agent id, only for files that worker read whole; run the transcript audit with `--repo` |
 | severity laundering | report severity < ledger severity, silently | either restore the severity or record the calibration (`verifier_disagreed: true` + note) |
