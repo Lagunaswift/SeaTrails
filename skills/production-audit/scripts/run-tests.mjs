@@ -1453,6 +1453,17 @@ cases.push(
     ...websiteAudit((w) => { w.topics[0].evidence = [{ mode: 'interactive', ref: 'Checkout journey walked on the fixture.', observation: 'OBS-001' }]; }),
   },
   {
+    name: 'evidence-kind laundering: legacy report cites regulated-field searches in stack_profile.data_class_searches FAILS',
+    expect: 'fail', expectExit: 1,
+    failureIncludes: 'observations: the report cites observation-backed evidence',
+    ...single({}, { stack_profile: { language: 'typescript', data_classes: [], data_class_searches: ['OBS-001', 'OBS-002', 'OBS-003', 'OBS-004', 'OBS-005', 'OBS-006'] } }),
+  },
+  {
+    name: 'legacy report with data_classes empty and no searches PASSES (the searches are required under assurance_version 2)',
+    expect: 'pass',
+    ...single({}, { stack_profile: { language: 'typescript', data_classes: [] } }),
+  },
+  {
     name: 'explicit source-quote basis on a verified legacy finding PASSES',
     expect: 'pass',
     ...single({ verification: { ...VERIFIED, basis: 'source-quote' } }),

@@ -323,6 +323,7 @@ export function claimsObservations(report) {
     if ((v.basis != null && v.basis !== 'source-quote') || (Array.isArray(v.observations) && v.observations.length) || v.observation_conflict_note != null) return true;
   }
   if ((report?.dropped || []).some(d => d?.observations != null && !(Array.isArray(d.observations) && !d.observations.length))) return true;
+  if (report?.stack_profile?.data_class_searches != null) return true;
   const web = c.website_readiness;
   for (const key of ['topics', 'features']) for (const row of Array.isArray(web?.[key]) ? web[key] : []) {
     if ((Array.isArray(row?.evidence) ? row.evidence : []).some(e => e && e.observation != null)) return true;
@@ -491,6 +492,8 @@ export function checkObservations(report, ledger, repo, directory) {
         && ['deviation', 'conforms'].includes(o.execution.result))) throw Error(`website ${row.id}: ${entry.mode} evidence needs a completed web observation, and ${o.id} is not one`);
     }
   }
+  // The searches that back a stack profile declaring no regulated class (audit-check.mjs, REGULATED_FIELD_SEARCHES).
+  take(report.stack_profile?.data_class_searches, 'stack_profile.data_class_searches', new Set(['data-classes']));
   take(report.coverage?.other_observations, 'coverage.other_observations', null);
   for (const o of byId.values()) {
     if (!used.has(o.id)) throw Error(`${o.id} (subject ${o.subject}) is not accounted for; cite it on its finding, dropped entry or website record, or list it in coverage.other_observations`);

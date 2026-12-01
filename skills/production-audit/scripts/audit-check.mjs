@@ -488,6 +488,54 @@ function checkComplianceDuty(report) {
   }
 }
 
+// ---- INVARIANT 8b: a declared absence of regulated data is searched for ------
+// Under assurance_version 2, a stack profile that declares data_classes and no
+// regulated class claims the code holds none. ADR 0010's hole: an empty list
+// never triggers the duty. The claim cites, in stack_profile.data_class_searches,
+// one search per regulated row of stack-adaptation.md, each with the pattern
+// pinned here, flags "i", no include (the whole inventory) and expect "absent",
+// holding on replay (checkObservations replays it and accounts for it). A match
+// is answered by declaring the class, which brings the duty, or by a reasoned
+// capture exclusion, which the report prints. The list is fixed so that a report
+// cannot narrow it. A field named outside it is not found, and the search cannot
+// tell a schema from prose that names the field.
+const REGULATED_FIELD_SEARCHES = [
+  { data_class: 'special-category:health', pattern: String.raw`symptom|diagnosis|medication|therapy|safeguarding|self.?harm|mental.?health|body.?weight|\bhrv|hrv\b|mood` },
+  { data_class: 'special-category', pattern: String.raw`ethnicity|religion|sexuality|sexual.?orientation|politics|trade.?union|biometric|genetic` },
+  { data_class: 'children', pattern: String.raw`date.?of.?birth|birth.?date|\bdob|dob\b|is[_-]?minor|parental.?consent|school` },
+  { data_class: 'financial', pattern: String.raw`\biban|iban\b|account.?number|sort.?code|card.?number|income` },
+  { data_class: 'government-id', pattern: String.raw`\bssn|ssn\b|national.?id|passport|driver.?licen[cs]e` },
+  { data_class: 'precise-location', pattern: String.raw`latitude|longitude` },
+];
+function checkDataClassSearches(report, observations) {
+  if (report?.assurance_version !== 2) return;
+  const sp = report.stack_profile;
+  if (!sp || typeof sp !== 'object' || !Object.prototype.hasOwnProperty.call(sp, 'data_classes')) {
+    warn('data-classes: this assurance_version 2 report declares no stack_profile.data_classes, so the regulated-field searches were not required; record the data classes (stack-adaptation.md)');
+    return;
+  }
+  const classes = Array.isArray(sp.data_classes) ? sp.data_classes.map((c) => String(c).toLowerCase()) : [];
+  if (classes.some((c) => REGULATED_CLASS_RE.test(c))) return; // the compliance duty applies instead
+  const byId = new Map((observations || []).map((o) => [o.id, o]));
+  const cited = (Array.isArray(sp.data_class_searches) ? sp.data_class_searches : []).map((id) => byId.get(id)).filter(Boolean);
+  const declared = classes.length ? `[${classes.join(', ')}]` : 'none';
+  for (const { data_class, pattern } of REGULATED_FIELD_SEARCHES) {
+    // Only a search's summary carries a pattern, so an execution record cited here is never found.
+    const found = cited.find((o) => o.pattern === pattern);
+    if (!found) {
+      fail(`data-classes: data_classes declares no regulated class (${declared}), and no ${data_class} search is cited in stack_profile.data_class_searches. Record a search with subject "data-classes", pattern ${JSON.stringify(pattern)}, flags "i", no include and expect "absent", and cite it (stack-adaptation.md)`);
+      continue;
+    }
+    const off = [found.flags !== 'i' && `flags ${JSON.stringify(found.flags)}`, found.include.length && `include ${found.include.join(', ')}`,
+      found.expect !== 'absent' && `expect ${found.expect}`].filter(Boolean);
+    if (off.length) {
+      fail(`data-classes: ${found.id}, the ${data_class} search, is not the pinned search (${off.join('; ')}); it must use flags "i", no include, so that it reads the whole inventory, and expect "absent"`);
+      continue;
+    }
+    if (!found.holds) fail(`data-classes: ${found.id}, the ${data_class} search, found ${found.match_count} match(es) for a field of that class, and data_classes declares no regulated class (${declared}). Declare the class, which puts the data-protection duty in scope, or, for a file that holds no code or data, restart capture with it excluded for a stated reason`);
+  }
+}
+
 // ---- INVARIANT 7: roll-call — selected lenses actually ran -----------------
 function checkRollCall(report) {
   if (!report) return;
@@ -1003,6 +1051,7 @@ if (args.assurance || report?.assurance_version != null) {
       assurance = { ...assurance, observations: observed.observations };
       for (const message of observed.warnings) warn(`observations: ${message}`);
     }
+    checkDataClassSearches(report, observed?.observations);
   } catch (e) { fail(`assurance: ${e.message}`); }
 } else {
   // INVARIANT 13: a legacy report holds no observation records, so it cannot
