@@ -111,7 +111,13 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
                            a legal data-protection duty excluded as not-applicable when a regulated
                            data class is present, bad prefixes, malformed report.
 
- scripts/run-tests.mjs   → regression suite locking every closed bypass. Must stay green.
+ scripts/run-tests.mjs   → regression suite: a case for each closed bypass. Must stay green.
+
+ scripts/mutate-gate.mjs → the mutation check. In a temporary copy it removes one refusal at a time
+                           from audit-check.mjs and observation.mjs (a whole check function, or one
+                           failure site) and runs the suites. A removal that flips nothing is a
+                           survivor; mutation-survivors.json records each known one with a kind and
+                           a reason, and an unrecorded or stale entry fails the run.
 
  scripts/observe.mjs     → records an observation against the captured snapshot: a replayable search,
  scripts/observation.mjs   or a probe run in a temporary copy with an optional control change. The gate
@@ -194,6 +200,7 @@ Every skill participates in an audit run or in the fix phase that follows it.
     ├── benchmark.mjs, benchmark/    detection corpora, scorer, run records
     ├── test-assurance.mjs, test-observation.mjs, test-benchmark.mjs   integration suites
     ├── run-tests.mjs               regression suite (every closed bypass, incl. chain root-cause + data-class duty)
+    ├── mutate-gate.mjs, mutation-survivors.json, test-mutate.mjs   mutation check, its survivor record, its self-test
     └── fixtures/{pass,fail,observation}/   worked examples (a valid audit, a broken one, a web journey probe)
 ```
 
