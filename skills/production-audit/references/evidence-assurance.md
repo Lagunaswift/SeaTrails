@@ -107,12 +107,14 @@ For machine consumers, use `audit-check.mjs audit/ --repo . --assurance /externa
 
 ## Detection benchmark
 
+The benchmark runs from a seatrial checkout, not from an install, so its commands below start at `skills/`. The install in the operators' guide removes `scripts/benchmark/`, `benchmark.mjs` and `test-benchmark.mjs` after the copy: the corpora with their labels, the claims and their checks, the adjudications and the keys of past runs stay out of every target, where a worker allowed the skills could otherwise open them.
+
 `benchmark.mjs prepare <new-directory>` exports source cases and the audit task without evaluator labels. Give only that directory and the required skills to a fresh worker. Keep `benchmark/corpus.json` and scorer code outside that worker's readable context. Use a separate evaluator to adjudicate unexpected findings before scoring; never silently alter ground truth to improve a score.
 
 Return a results JSON object with `corpus_sha256`, `model`, `model_version`, `skills_commit`, `prompt_sha256`, `run_id`, `started_at`, `blind` and `cases`. Each case has `id`, `status: "complete"`, and `findings: [{weakness, line, explanation}]`. Empty findings are explicit negative results. Record unknown metadata as unavailable rather than inventing it. Freeze model/version/settings and the exact task prompt for comparisons. Run:
 
 ```bash
-node .claude/skills/production-audit/scripts/benchmark.mjs score results.json
+node skills/production-audit/scripts/benchmark.mjs score results.json
 ```
 
 Scoring matches case, CWE and defect line, counting each defect once. Duplicate and unmatched findings count as false positives; undetected defects count as false negatives. False-positive rate is the fraction of negative cases with any reported finding. Precision is null when no findings were emitted. Missing, failed or duplicated cases reject the run rather than disappearing from the denominator.
@@ -122,12 +124,12 @@ Scoring matches case, CWE and defect line, counting each defect once. Duplicate 
 Corpus v1 shows a worker both members of each pair in a fixed order, and current models score 4/4 on it. `corpus-v2.json` holds twelve pairs of 12–45 line modules; each pair shares one contract and one executable oracle, and `test-benchmark.mjs` asserts every label against that oracle.
 
 ```bash
-node .claude/skills/production-audit/scripts/benchmark.mjs prepare-v2 <packet> --key <file outside the packet> --seed <text> --split A|B [--task detect|verify] [--arm read-only|observe --tools <directory>]
-node .claude/skills/production-audit/scripts/benchmark.mjs score-v2 <results.json> --key <file> [--evidence <directory>] [--adjudications benchmark/adjudications-v2.json]
-node .claude/skills/production-audit/scripts/benchmark.mjs compare-v2 <scored.json> <scored.json> [...]
+node skills/production-audit/scripts/benchmark.mjs prepare-v2 <packet> --key <file outside the packet> --seed <text> --split A|B [--task detect|verify] [--arm read-only|observe --tools <directory>]
+node skills/production-audit/scripts/benchmark.mjs score-v2 <results.json> --key <file> [--evidence <directory>] [--adjudications benchmark/adjudications-v2.json]
+node skills/production-audit/scripts/benchmark.mjs compare-v2 <scored.json> <scored.json> [...]
 ```
 
-A packet holds one member of each pair under an opaque id, so a worker cannot diff a pair or read a label from an id. Splits A and B together cover the corpus. `detect` asks which modules violate their contract; `verify` gives one concrete claim per case (`claims-v2.json`), true of the defective member only. The `observe` arm adds the observation tool, whose probes run only when the operator has set `SEATRIAL_ALLOW_PROBES` to the packet directory, or one above it, in the environment that starts the worker's session (`observation-contract.md`); the `read-only` arm forbids execution. Results add `arm` and optional `effort` (`tokens`, `tool_calls`, `duration_ms`) to the v1 metadata. `compare-v2` reports each arm's rates, agreement between repeats and a paired count per case.
+A packet holds one member of each pair under an opaque id, so a worker cannot diff a pair or read a label from an id. Neither a packet nor the observe arm's tools directory holds a corpus or pair id, a weakness, an oracle, the key, a claim's check or an adjudication; a verify packet holds each claim's text and not which member it is true of. `test-benchmark.mjs` scans every task, arm and split for that material, inflating the packet's Git objects in the observe arm. Splits A and B together cover the corpus. `detect` asks which modules violate their contract; `verify` gives one concrete claim per case (`claims-v2.json`), true of the defective member only. The `observe` arm adds the observation tool, whose probes run only when the operator has set `SEATRIAL_ALLOW_PROBES` to the packet directory, or one above it, in the environment that starts the worker's session (`observation-contract.md`); the `read-only` arm forbids execution. `prepare-v2` prints the packet's absolute path as `packet` and, as `start`, the command that starts the worker's session there: `cd <packet> && claude` in the read-only arm, with `SEATRIAL_ALLOW_PROBES=<packet>` before `claude` in the observe arm, where the packet is the repository `observe.mjs` is given. The observe arm's `TASK.md` tells the worker that a refused probe is reported with its case and the case decided by reading, and that it does not set the variable itself. Results add `arm` and optional `effort` (`tokens`, `tool_calls`, `duration_ms`) to the v1 metadata. `compare-v2` reports each arm's rates, agreement between repeats and a paired count per case.
 
 Adjudicate before trusting a false-positive figure. A separate adjudicator, told neither arm nor model, executes each finding that disagrees with a label and rules against the contract text. Rulings go in `adjudications-v2.json` with an executable check and are applied only with `--adjudications`; a scored run states whether they were. Never edit the corpus to match a run.
 
@@ -147,7 +149,7 @@ A later run can check its isolation after the fact. Start each worker from the p
 node .claude/skills/production-audit/scripts/audit-transcript.mjs --transcripts <worker session> --packet <packet> [--packet-also <tools directory>] --json
 ```
 
-It exits 1 and lists every `Read`, `Grep`, `Glob` and shell command of the worker that names a path outside the packet, and exits 2 when it could not judge (`ledger-and-reconciliation.md`, "The boundaries of a session"). An exit of 0 says no call named a path outside the packet. It does not say the labels were out of reach, and the twenty runs above were not audited this way.
+It exits 1 and lists every `Read`, `Grep`, `Glob` and shell command of the worker that names a path outside the packet, and exits 2 when it could not judge (`ledger-and-reconciliation.md`, "The boundaries of a session"). An exit of 0 says no call named a path outside the packet. It does not say the labels were out of reach, and the twenty runs above were not audited this way. No benchmark worker session has been audited yet.
 
 ### Corpus v1
 
