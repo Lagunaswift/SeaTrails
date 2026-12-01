@@ -1,0 +1,123 @@
+{
+  "scope": {
+    "app": "sample-booking-app",
+    "lenses_selected": [
+      "code-quality"
+    ],
+    "lenses_run": [
+      "code-quality"
+    ],
+    "lenses_deferred": [],
+    "partial": false
+  },
+  "stack_profile": {
+    "language": "JavaScript",
+    "framework": "none",
+    "datastore": "relational",
+    "data_classes": [
+      "account-identifiers"
+    ]
+  },
+  "coverage": {
+    "files_total": 3,
+    "files_examined": 3,
+    "areas_total": 2,
+    "matrix": [
+      "code-quality: bookings ✓ · payments ✓"
+    ]
+  },
+  "reconciliation": {
+    "raw": 3,
+    "reported": 3,
+    "merged": 0,
+    "dropped": 0
+  },
+  "dropped": [],
+  "summary": "Code health findings in the booking and payment modules.",
+  "findings": [
+    {
+      "id": "QUAL-001",
+      "lens": "code-quality",
+      "pass": "error-handling",
+      "title": "Booking handler swallows the storage error",
+      "category": "code-quality",
+      "location": {
+        "file": "src/bookings/create.js",
+        "line": 42,
+        "others": []
+      },
+      "issue": "The catch block around the insert logs nothing and returns 200.",
+      "consequence": "A booking that was never stored is confirmed to the customer.",
+      "severity": "medium",
+      "confidence_type": "factual",
+      "verification": {
+        "status": "unverified",
+        "evidence": "",
+        "verifier_disagreed": false,
+        "note": ""
+      },
+      "fix": "Return 500 from the catch block and log the error with the booking reference.",
+      "dedup": {
+        "merged_from": [],
+        "also_seen_by_lenses": []
+      },
+      "added_post_verification": false
+    },
+    {
+      "id": "QUAL-002",
+      "lens": "code-quality",
+      "pass": "error-handling",
+      "title": "Date parsing duplicated in two modules",
+      "category": "code-quality",
+      "location": {
+        "file": "src/bookings/dates.js",
+        "line": 7,
+        "others": []
+      },
+      "issue": "The same hand-written parser appears here and in src/calendar/range.js.",
+      "consequence": "A fix made to one copy leaves the other wrong.",
+      "severity": "low",
+      "confidence_type": "factual",
+      "verification": {
+        "status": "unverified",
+        "evidence": "",
+        "verifier_disagreed": false,
+        "note": ""
+      },
+      "fix": "Keep one parser in src/shared/dates.js and import it from both modules.",
+      "dedup": {
+        "merged_from": [],
+        "also_seen_by_lenses": []
+      },
+      "added_post_verification": false
+    },
+    {
+      "id": "QUAL-007",
+      "lens": "code-quality",
+      "pass": "error-handling",
+      "title": "Retry loop has no upper bound",
+      "category": "code-quality",
+      "location": {
+        "file": "src/payments/capture.js",
+        "line": 88,
+        "others": []
+      },
+      "issue": "The loop retries a failed capture until it succeeds and never counts attempts.",
+      "consequence": "A card that is declined for good keeps the worker busy until the process is restarted.",
+      "severity": "medium",
+      "confidence_type": "factual",
+      "verification": {
+        "status": "unverified",
+        "evidence": "",
+        "verifier_disagreed": false,
+        "note": ""
+      },
+      "fix": "Stop after a fixed number of attempts and mark the capture failed.",
+      "dedup": {
+        "merged_from": [],
+        "also_seen_by_lenses": []
+      },
+      "added_post_verification": false
+    }
+  ]
+}

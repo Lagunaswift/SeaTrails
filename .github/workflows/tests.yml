@@ -31,6 +31,8 @@ jobs:
         run: node skills/production-audit/scripts/test-observation.mjs
       - name: Benchmark corpus and scorer (not detector accuracy)
         run: node skills/production-audit/scripts/test-benchmark.mjs
+      - name: Transcript audit, checked on synthetic sessions and handed to the gate
+        run: node skills/production-audit/scripts/test-transcript.mjs
       - name: Mutation check, checked on scratch gates
         run: node skills/production-audit/scripts/test-mutate.mjs
       - name: Diff check, checked on scratch repositories
