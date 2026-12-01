@@ -275,7 +275,7 @@ for (const lens of harnessLenses) {
 // to be tracked. (docs/ at large is deliberately ignorable — private notes —
 // so only the negated sets are swept.)
 import { spawnSync } from 'node:child_process';
-const trackedTrees = [SKILLS, join(ROOT, 'docs', 'decisions'), join(ROOT, '.claude', 'skills'), join(ROOT, '.github')];
+const trackedTrees = [SKILLS, join(ROOT, 'agents'), join(ROOT, 'docs', 'decisions'), join(ROOT, '.claude', 'skills'), join(ROOT, '.github')];
 const trackedFiles = [join(ROOT, 'docs', 'HANDOVER.md'), join(ROOT, 'docs', 'OPERATORS-GUIDE.md'), join(ROOT, 'CLAUDE.md'), join(ROOT, 'README.md')];
 // Build artifacts are legitimately ignored — the sweep is for source files.
 const SWEEP_SKIP = new Set(['__pycache__', 'node_modules', '.DS_Store']);
@@ -397,11 +397,101 @@ for (let i = 0; i < wfLines.length; i++) {
   if (block.some((l) => l.includes('${{'))) fail(`.github/workflows/tests.yml line ${i + 1}: a run command interpolates a \${{ }} expression — pass the value through env, where it cannot become shell syntax`);
 }
 
+// ---- 16. worker definitions: read tools only, spawned by name, installed --------
+// agents/ holds the subagent definitions the orchestrator spawns for lens and
+// verifier work. The install copies the directory whole into a target
+// repository's .claude/agents/, and Claude Code loads every .md file it finds
+// there. Report mode rests on these files, and three facts from the subagents
+// page (https://code.claude.com/docs/en/sub-agents, read 2026-12-01) decide the
+// rules: a definition with no `tools` key inherits every tool the session has;
+// a key the host does not recognise is ignored without an error; `memory`
+// switches Write and Edit on. So a definition's frontmatter is exactly three
+// keys, one line each; `tools` names read tools only; and the description is
+// one double-quoted string, as a skill's is. The two-key rule for skills does
+// not apply to these files. The host does not require the name to equal the
+// file name; this repository does, so a reader finds the definition the
+// orchestrator's text names.
+// This section reads files. It cannot show that a host honours them, or that an
+// operator did not spawn some other worker.
+const READ_TOOLS = ['Read', 'Grep', 'Glob'];
+const AGENT_KEYS = ['name', 'description', 'tools'];
+// Each worker, the stage of the orchestrator's SKILL.md that must spawn it by
+// name, and the reference that scripts its prompt. A new definition is
+// registered here or it fails.
+const WORKERS = {
+  'seatrial-lens': { stage: 'Stage 2', reference: 'running-the-lenses.md' },
+  'seatrial-verifier': { stage: 'Stage 4', reference: 'verification-and-severity.md' },
+};
+const AGENTS = join(ROOT, 'agents');
+const agentEntries = existsSync(AGENTS) && statSync(AGENTS).isDirectory() ? readdirSync(AGENTS).sort() : [];
+for (const worker of Object.keys(WORKERS)) {
+  if (!agentEntries.includes(`${worker}.md`)) fail(`agents/${worker}.md is missing: the orchestrator spawns \`${worker}\` and no definition restricts its tools`);
+}
+for (const entry of agentEntries) {
+  const rel = `agents/${entry}`;
+  const worker = entry.replace(/\.md$/, '');
+  if (!entry.endsWith('.md') || !statSync(join(AGENTS, entry)).isFile() || !WORKERS[worker]) {
+    fail(`${rel} is not a registered worker definition: the install copies agents/ whole into .claude/agents/, so it holds only ${Object.keys(WORKERS).map((w) => `${w}.md`).join(' and ')} (WORKERS in check-consistency.mjs)`);
+    continue;
+  }
+  const fm = readFileSync(join(AGENTS, entry), 'utf8').match(/^---\n([\s\S]*?)\n---\n/);
+  if (!fm) { fail(`${rel} has no frontmatter block opening on its first line: Claude Code reads such a file as documentation and loads no definition from it`); continue; }
+  const fields = {};
+  fm[1].split('\n').forEach((text, i) => {
+    const kv = text.match(/^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$/);
+    if (!kv) { fail(`${rel} frontmatter line ${i + 2} is not a one-line "key: value" pair (${JSON.stringify(text)}): a continuation or a list can carry a tool this check does not read`); return; }
+    if (kv[1] in fields) fail(`${rel} frontmatter repeats the key "${kv[1]}": which value the host keeps is not this check's to guess`);
+    fields[kv[1]] = kv[2].trim();
+  });
+  for (const key of Object.keys(fields)) {
+    if (!AGENT_KEYS.includes(key)) fail(`${rel} frontmatter has the key "${key}": a worker definition holds exactly ${AGENT_KEYS.join(', ')} (a misspelt key is ignored by the host, and \`memory\` switches Write and Edit on)`);
+  }
+  if (!('name' in fields)) fail(`${rel} frontmatter has no "name" key`);
+  else if (fields.name !== worker) fail(`${rel} name "${fields.name}" != file name "${worker}": the orchestrator spawns by name, and the file must be the one its text points to`);
+  if (!fields.description) fail(`${rel} frontmatter has no description: Claude Code skips a definition without one`);
+  else if (!/^"[^"\\]+"$/.test(fields.description)) fail(`${rel} description is not one double-quoted string free of inner quotes and backslashes: frontmatter that does not parse as YAML makes Claude Code skip the file, and the worker the orchestrator names would not exist`);
+  if (!('tools' in fields)) fail(`${rel} frontmatter has no "tools" key: a definition without one inherits every tool the session has`);
+  else if (!fields.tools) fail(`${rel} "tools" is empty: an empty value is not an allowlist`);
+  else for (const tool of fields.tools.split(',').map((t) => t.trim())) {
+    if (!READ_TOOLS.includes(tool)) fail(`${rel} tools lists "${tool}": a lens or verifier worker holds only ${READ_TOOLS.join(', ')}`);
+  }
+}
+// The orchestrator spawns each worker by name, in the stage that uses it.
+const orchestratorSrc = read(join(PA, 'SKILL.md'));
+const guidePath = join(ROOT, 'docs', 'OPERATORS-GUIDE.md');
+const guideSrc = read(guidePath);
+for (const [worker, { stage, reference }] of Object.entries(WORKERS)) {
+  const section = orchestratorSrc.match(new RegExp(`^### ${stage}\\b[\\s\\S]*?(?=^###? |$(?![\\s\\S]))`, 'm'));
+  if (!section) anchorFail(`"### ${stage}" heading in skills/production-audit/SKILL.md`);
+  if (!section[0].includes('`' + worker + '`')) fail(`skills/production-audit/SKILL.md ${stage} does not name \`${worker}\`: the orchestrator would spawn whatever worker the host supplies, with every tool`);
+  if (!read(join(PA, 'references', reference)).includes('`' + worker + '`')) fail(`skills/production-audit/references/${reference} does not name \`${worker}\`: the reference that scripts the ${stage} prompt must say which worker receives it`);
+  if (!guideSrc.includes('`' + worker + '`')) fail(`docs/OPERATORS-GUIDE.md does not name \`${worker}\``);
+}
+// A worker name in the product docs that no definition backs is a dead reference.
+const workerDocs = [join(PA, 'SKILL.md'), join(PA, 'ARCHITECTURE.md'), guidePath,
+  ...readdirSync(join(PA, 'references')).map((f) => join(PA, 'references', f))];
+for (const doc of workerDocs) {
+  for (const m of readFileSync(doc, 'utf8').matchAll(/`(seatrial-[a-z][a-z-]*)`/g)) {
+    if (!WORKERS[m[1]]) fail(`${doc.replace(ROOT + '/', '')} names the worker \`${m[1]}\`, which agents/ does not define`);
+  }
+}
+// Every install step that copies the skills copies the definitions too.
+const installDocs = [join(ROOT, 'README.md'), join(ROOT, 'CONTRIBUTING.md'), join(ROOT, 'CLAUDE.md'), join(ROOT, 'docs', 'HANDOVER.md'), ...workerDocs];
+const copiesSkills = (l) => /^\s*cp\s.*\.claude\/skills\/?\s*$/.test(l);
+const copiesAgents = (l) => /^\s*cp\s+(?:-\S+\s+)*agents\/\.?\s+\S*\.claude\/agents\/?\s*$/.test(l);
+if (!guideSrc.split('\n').some(copiesSkills)) anchorFail('the "cp … .claude/skills/" install step in docs/OPERATORS-GUIDE.md');
+for (const doc of installDocs) {
+  if (!existsSync(doc)) continue;
+  const docLines = readFileSync(doc, 'utf8').split('\n');
+  if (docLines.some(copiesSkills) && !docLines.some(copiesAgents)) fail(`${doc.replace(ROOT + '/', '')} has an install step that copies skills/ and none that copies agents/ into .claude/agents/: the workers would be spawned without their definitions`);
+}
+if (!orchestratorSrc.includes('.claude/agents/')) fail('skills/production-audit/SKILL.md never mentions .claude/agents/: its drop-in instructions would install the skills without the worker definitions');
+
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);
 console.log(line);
 for (const w of warnings) console.log(`⚠ WARN  ${w}`);
 for (const f of failures) console.log(`✖ FAIL  ${f}`);
 console.log(line);
-console.log(`${failures.length} failure(s), ${warnings.length} warning(s) — checked ${skillDirs.length} skills, ${harnessLenses.length} lenses, ${actualCases} harness test cases.`);
+console.log(`${failures.length} failure(s), ${warnings.length} warning(s) — checked ${skillDirs.length} skills, ${harnessLenses.length} lenses, ${actualCases} harness test cases, ${agentEntries.filter((e) => WORKERS[e.replace(/\.md$/, '')]).length} worker definitions.`);
 process.exit(failures.length ? 1 : 0);
