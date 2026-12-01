@@ -365,6 +365,20 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Observed: not recorded.
 - Evaluated on: `test-assurance.mjs`, the `json:` and `limitations:` cases.
 
+**A3. A rendered `report.md` can be checked against its `report.json`**
+- When: 2026-12-01, branch `hooks-audit-run` at `30215aa`, written before any code changed (hooks audit task 9, H3 and H4). Read first: `render-report.mjs`, the renderer cases and the runner of `run-tests.mjs`, `report-format.md`, the operators' guide on delivery, and the renderer detection in `audit-transcript.mjs`.
+- Why: A1 and A2 make the renderer the only honest source of `report.md`, and nothing checks that the file a reader receives is what it printed. The transcript audit reports a `report.md` written by anything but the renderer, when the transcripts are to hand. Without them a hand edit is invisible.
+- Found by running, before the change: `fixtures/pass` rendered with `--legacy` onto `report.md`, then the gating count on the "By the numbers" line edited from 2 to 0. `audit-check.mjs` on that directory: `all hard invariants hold`, exit 0; the gate does not read `report.md`. `render-report.mjs … --legacy --verify`: `cannot render report: unexpected argument --verify`, exit 2.
+- Measured, before the change: the renderer reads no clock, locale, environment or working directory, and prints no path. `fixtures/pass` rendered with `--legacy` five times (twice plain, once with `TZ=Pacific/Kiritimati` and a Turkish locale from `/`, once with `TZ=America/Los_Angeles` and `LANG=C` from another directory, once with another `TMPDIR`): one SHA-256, 6,295 bytes. A scratch audit under `assurance_version: 2` with a reproduced probe, rendered with `--repo` and `--assurance` seven times under the same variations and with relative paths: one SHA-256. Node 22 only. The output is deterministic as measured, so no change to the renderer's output is planned.
+- Expected, stated before the change:
+  - `render-report.mjs <audit-dir> … --verify` gates the snapshot as a render does, renders it, and compares the result byte for byte with `report.md` beside `report.json`. It writes nothing to `report.md` and prints nothing on stdout; its verdict goes to stderr. Exit 0 when the bytes are equal. Exit 1 when they differ, naming the first line that differs, and when the gate fails on the snapshot. Exit 2 when `report.md`, `report.json` or the ledger cannot be read.
+  - A difference only in line endings fails, and the message says so: the renderer prints LF, and a byte comparison is the rule a reader can check. A missing final newline fails the same way. Neither is normalised.
+  - "No matching `report.json`" is two cases: none beside `report.md` (exit 2), and one that renders to something else, as when `report.json` changed after the render (exit 1).
+  - The gate does not change. `report.md` does not exist when the gate runs at Stage 5, and the renderer calls the gate on its snapshot, so a comparison inside the gate would be circular. No sweep figure moves; the sweep runs anyway because `run-tests.mjs` changes.
+  - `run-tests.mjs` gains cases for the untouched file, the hand edit, line endings, the final newline, no `report.json`, a changed `report.json`, no `report.md` and a gate failure under verify. Each checks the exit code, an empty stdout and `report.md` unchanged.
+  - The transcript audit reads `render-report.mjs … --verify` as the renderer today. With a redirect onto `report.md` that command would empty the file and be counted as a render; it will be reported as a write the renderer did not make. A verify run will not count as the delivery that fix mode starts from. Each with a check in `test-transcript.mjs`.
+  - CI runs the new cases through `run-tests.mjs`. No step runs the command over real audit output, because none is committed.
+
 ### P11. Slop in the deliverable
 
 **A1. Deterministic slop regexes**
