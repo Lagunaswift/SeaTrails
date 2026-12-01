@@ -27,7 +27,7 @@
 // Exit 0 = all cases behave as expected. Exit 1 = a regression.
 // =============================================================================
 
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -1027,6 +1027,48 @@ cases.push({ name: 'renderer: invalid audit cannot claim a passed harness FAILS'
 cases.push({ name: 'renderer: report without ledger cannot claim a passed harness FAILS',
   expect: 'pass', renderReject: true, removeLedgerBeforeRender: true, ...single() });
 
+// render-report.mjs --verify: the delivered report.md is checked against a fresh render of
+// the report.json beside it (report-format.md, "Verifying a delivered report.md"). Each case
+// gates, renders onto report.md, applies `change`, then verifies. `expect` is the gate's verdict
+// before the render; `verify` holds the verify's exit and what its stderr must say. Every verify
+// must also leave stdout empty and report.md as it found it.
+const editReport = (fn) => (dir) => { const md = join(dir, 'report.md'); writeFileSync(md, fn(readFileSync(md, 'utf8'))); };
+const editJson = (fn) => (dir) => { const file = join(dir, 'report.json'); const r = JSON.parse(readFileSync(file, 'utf8')); fn(r); writeFileSync(file, JSON.stringify(r)); };
+cases.push(
+  {
+    name: 'verify: an untouched report.md, rendered from the report.json beside it PASSES',
+    expect: 'pass', verify: { exit: 0, says: 'byte for byte' }, ...single(),
+  },
+  {
+    name: 'verify: report.md hand-edited after the render (a medium finding moved to the low tier) FAILS',
+    expect: 'pass', verify: { change: editReport((t) => t.replace('### Medium (1)', '### Low (1)')), exit: 1, says: ['differs from the render', 'line'] }, ...single(),
+  },
+  {
+    name: 'verify: report.md converted to CRLF line endings FAILS',
+    expect: 'pass', verify: { change: editReport((t) => t.replace(/\n/g, '\r\n')), exit: 1, says: 'line endings' }, ...single(),
+  },
+  {
+    name: 'verify: report.md that lost its final newline FAILS',
+    expect: 'pass', verify: { change: editReport((t) => t.replace(/\n$/, '')), exit: 1, says: 'final newline' }, ...single(),
+  },
+  {
+    name: 'verify: report.md with no report.json beside it FAILS',
+    expect: 'pass', verify: { change: (dir) => rmSync(join(dir, 'report.json')), exit: 2, says: ['cannot verify', 'report.json'] }, ...single(),
+  },
+  {
+    name: 'verify: report.json changed after the render, so report.md is the render of another report.json FAILS',
+    expect: 'pass', verify: { change: editJson((r) => { r.scope.app = 'another application'; }), exit: 1, says: 'differs from the render' }, ...single(),
+  },
+  {
+    name: 'verify: no report.md to verify FAILS',
+    expect: 'pass', verify: { change: (dir) => rmSync(join(dir, 'report.md')), exit: 2, says: ['cannot verify', 'report.md'] }, ...single(),
+  },
+  {
+    name: 'verify: report.json edited after the render into one the gate rejects cannot verify FAILS',
+    expect: 'pass', verify: { change: editJson((r) => { r.reconciliation.raw = 2; }), exit: 1, says: ['the gate fails on the snapshot', 'reconciliation'] }, ...single(),
+  },
+);
+
 cases.push({ name: 'assurance: versioned report without independent records FAILS',
   expect: 'fail',
   ...single({}, { assurance_version: 1 }) });
@@ -1657,6 +1699,24 @@ for (const c of cases) {
       const wanted = Array.isArray(c.renderIncludes) ? c.renderIncludes : [c.renderIncludes];
       renderOk = rendered.status === 0 && wanted.every((text) => rendered.stdout.includes(text));
     }
+    let verifyNote = '';
+    if (c.verify) {
+      const RENDERER = join(HERE, 'render-report.mjs');
+      const md = join(dir, 'report.md');
+      const rendered = spawnSync(process.execPath, [RENDERER, dir, '--legacy'], { encoding: 'utf8', timeout: 10000 });
+      if (rendered.status !== 0) { renderOk = false; verifyNote = `the render before the verify exited ${rendered.status}: ${rendered.stderr.trim()}`; }
+      else {
+        writeFileSync(md, rendered.stdout);
+        if (c.verify.change) c.verify.change(dir);
+        const before = existsSync(md) ? readFileSync(md) : null;
+        const v = spawnSync(process.execPath, [RENDERER, dir, '--legacy', '--verify'], { encoding: 'utf8', timeout: 10000 });
+        const after = existsSync(md) ? readFileSync(md) : null;
+        const says = [].concat(c.verify.says || []);
+        const untouched = before === null ? after === null : after !== null && before.equals(after);
+        renderOk = !v.error && v.status === c.verify.exit && v.stdout === '' && untouched && says.every((text) => v.stderr.includes(text));
+        if (!renderOk) verifyNote = `verify exited ${v.status} (expected ${c.verify.exit}), stdout ${v.stdout === '' ? 'empty' : 'NOT empty'}, report.md ${untouched ? 'unchanged' : 'CHANGED'}; stderr: ${v.stderr.trim().split('\n').slice(0, 3).join(' | ')}`;
+      }
+    }
     // failureIncludes pins a failing case to the check it is named for: the gate
     // must exit 1 and print each text among its hard failures. Without it, a
     // check shadowed by another can be deleted and no exit code changes.
@@ -1667,11 +1727,12 @@ for (const c of cases) {
       failureOk = res.status === 1 && wanted.every((text) => hardFailures.includes(text));
     }
     const ok = got === c.expect && exitOk && jsonOk && renderOk && failureOk && !res.error;
-    if (ok) { passed++; console.log(`✔  ${c.name}  (expected ${c.expect}${c.expectExit != null ? `, exit ${c.expectExit}` : ''})`); }
+    if (ok) { passed++; console.log(`✔  ${c.name}  (expected ${c.expect}${c.expectExit != null ? `, exit ${c.expectExit}` : ''}${c.verify ? `; verify exit ${c.verify.exit}` : ''})`); }
     else {
       failed++;
       console.log(`✖  ${c.name}  — expected ${c.expect}${c.expectExit != null ? ` (exit ${c.expectExit})` : ''}, got ${got} (exit ${res.status})`);
       if (!failureOk) console.log(`       the gate did not print the expected failure: ${[].concat(c.failureIncludes).join(' | ')}`);
+      if (verifyNote) console.log(`       ${verifyNote}`);
       console.log(res.stdout.split('\n').filter((l) => l.includes('-') || l.includes('✖')).slice(0, 6).map((l) => `       ${l}`).join('\n'));
     }
   } finally {
