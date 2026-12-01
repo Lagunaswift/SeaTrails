@@ -75,7 +75,8 @@ Weakening the harness is meant to flip a test, and CI measures where it does.
 124 flip a test and 118 flip nothing. Each of the 118 is recorded with a reason
 in `mutation-survivors.json` and is a case still to be written. CI fails on a
 survivor that is not recorded, and on a recorded one that a case has since
-locked.
+locked. On a pull request CI also runs the base branch's suites against the
+change's scripts, so a case deleted or flipped in the same diff still judges it.
 
 ## What's in here
 
