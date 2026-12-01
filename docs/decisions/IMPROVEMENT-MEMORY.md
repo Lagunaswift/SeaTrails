@@ -241,6 +241,23 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Observed: not recorded beyond the cases.
 - Evaluated on: the `website:` cases.
 
+**A6. Coverage cross-checked against the host's transcripts: whole reads, per actor**
+- When: 2026-12-01, branch `hooks-audit-run`, written before any change to `audit-transcript.mjs`, `assurance.mjs`, `capture-source.mjs`, the gate, a suite or a fixture. Read first: `assurance.mjs`, `capture-source.mjs`, `test-assurance.mjs`, `evidence-assurance.md`, ADRs 0016, 0020 and 0021, handover follow-up 24, and the `Read` calls in the 22 transcript files on this machine (Claude Code 2.1.333).
+- Why: A4 counts `files_examined` from capture receipts. A receipt records that `capture-source.mjs` wrote a file to its caller under an actor name the controller typed on the command line. Since P15 A4 the workers hold `Read`, `Grep` and `Glob` and cannot call capture, so the caller is always the controller, and nothing shows that any worker received the bytes or which worker it was. `evidence-assurance.md` offers two routes to the worker, the prompt or a saved copy, and neither has been used (handover follow-up 24). The host writes each worker's `Read` calls to a file named for that worker.
+- Found by measuring, before the change:
+  - 125 `Read` calls with a result in those files: 97 give `file_path` alone, 28 give `offset`, `limit` or both. Every result is numbered lines, `N<tab>text`. The structured result, which carries `totalLines`, is on the two reads made by a main session and on none of the 123 made by workers.
+  - This worker's own `Read` on invented files, as its own transcript recorded them: a ten-line file read with `limit: 3` returns lines 1 to 3 and no word that more exist; a default read returns one numbered piece per newline-separated piece, the empty one after the last newline included; `offset: 0` numbers the first line 0; an offset past the end and an empty file each return a sentence in a `system-reminder` tag and no error; a file of 618.6KB is refused with `is_error` and "exceeds maximum allowed size (256KB)"; a binary file is refused; a file holding a NUL byte comes back numbered with an unnumbered note after it; a CRLF file comes back with every carriage return removed; an image comes back as an image block with no text. A 2,500-line file read with no `limit` came back whole, 2,501 pieces: no instance of a default read cut at a line count exists on this machine, though the tool's description says "up to 2000 lines by default".
+  - So nothing in a worker's transcript says whether a read was whole. A cut read and a whole read differ only in which lines arrived.
+- Expected, stated before the change:
+  - `audit-transcript.mjs` takes the audited repository as `--repo`. A file counts as read whole by an actor when the numbered lines that actor's `Read` calls returned, taken together across calls, reproduce every line of the file now on disk. Several ranges that together cover the file count. A read whose lines do not match the file on disk (it changed, or the host altered the text) is not counted and is listed, never called whole. Without `--repo` no read is judged and the output says so.
+  - The failing check first: a fixture in which a worker read ten lines of a file and lists it under `files_examined` in its coverage record. The unchanged script exits 0 on it. After the change it exits 1 and names the file with the lines read against the lines it has. The nearest clean fixture reads the same file in two ranges that cover it.
+  - An actor is `main` or the id in the name of the worker's own file. Two workers in one session get two ids; a worker that writes another's id, or any name, into its reply changes no attribution. A check holds each.
+  - `assurance.mjs` keeps the receipt chain and gains a cross-check, used when the gate is given the transcript audit's output: every receipt must be a whole read the host recorded for that actor at the receipt's hash. A receipt for a file the worker read in part fails the gate, so it cannot count toward `coverage.files_examined`. A receipt under a name the controller invented fails, because no host actor has that name. Without the output every one of the 20 existing checks passes unchanged.
+  - `capture-source.mjs` gains `receipt`: it writes a receipt marked as a worker's own read and emits no bytes. The gate refuses such a receipt unless the transcript audit backs it. This reverses the rejected edit "capturing a file after a worker read it with its own `Read`, to obtain the receipt": the reason given was that the receipt would record a delivery that did not happen, and the host's record of the read is what was missing then.
+  - Follow-up 24 closes one way: the worker reads the repository file itself, and the prompt and the saved copy leave the reference.
+  - A guess made before any run: the weak point is the comparison with the file on disk. A file that changes between the read and the audit cannot be judged, and the orchestrator reads many files that change.
+- Limits stated before the change: the transcripts are files on the same disk and are not signed; an actor with a shell can rewrite them; the output handed to the gate can still be written by hand (ADR 0021's limit, handover follow-up 26). Reading through `Bash` (`cat`) or `Grep` is not a read the audit counts.
+
 ### P09. The harness weakened to make a failure pass
 
 **A1. Adversarial regression suite**
@@ -555,6 +572,16 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 - What this attempt does not address: the orchestrator's own tools; a host that ignores the definitions; whether a write landed in the target during a real audit, which the transcript audit is to report. The watch-list row for a source file edited during an audit stays "not measured".
 - Evaluated on: `check-consistency.mjs` section 16 against this tree and 32 scratch copies; `claude plugin validate` against 7 scratch directories; 5 `--agent` sessions and 2 orchestrating sessions on Claude Code 2.1.333; the six suites and the checker.
 - Model: claude-fable-5-2 (the worker that made the change, and the model the scratch sessions' init events report).
+
+**A5. A lens whose worker never received its `SKILL.md` is reported from the transcripts**
+- When: 2026-12-01, branch `hooks-audit-run`, written before any change (the same change as P08 A6).
+- Why: `running-the-lenses.md` calls the skill-loading protocol "not optional" and nothing checks it. A3 moved this limit from a `PreToolUse` rule on the append to the post-run audit. The watch list has the class "a lens run without its skill being read" with no count.
+- Expected, stated before the change:
+  - Received means one of two things the host recorded: the worker's own `Read` calls reproduce every line of `<repo>/.claude/skills/<lens>/SKILL.md` as it is on disk, or the worker's spawn prompt holds that file's text. A prompt that names the path is not receipt. A read of part of the file is not receipt.
+  - A worker is tied to a lens by the `lens` field of the findings and the coverage record it returned, and, when it returned neither, by a `skills/<lens>/SKILL.md` path in its spawn prompt. A `seatrial-lens` worker whose lens cannot be told is unverified.
+  - Fixtures: a worker that returned `code-quality` findings and never read the skill exits 1 and names the lens and the worker; the nearest clean fixtures are the same worker with the skill read whole and with the skill's text in its prompt.
+  - The gate fails on the new list through `--transcript-audit`, with a case pinned to its message, and the sweep ends `0 new`, `0 stale`.
+- Not expected to be shown: a count for the watch list. No transcript of a real audit exists here.
 
 ## Rejected edits
 
