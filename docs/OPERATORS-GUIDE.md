@@ -13,10 +13,6 @@ cp -R skills/. /path/to/target-repo/.claude/skills/
 
 Every internal path in the suite (`node .claude/skills/production-audit/scripts/...`, registry skill paths) assumes exactly this location. Nothing needs installing beyond the copy: the gate/render scripts are zero-dependency Node 16+, and `ui-ux-pro-max` (only needed in the fix phase) wants a stock Python 3.
 
-The copy includes `production-audit/scripts/hooks/hook.mjs`, an entry point for Claude Code hooks. The copy registers no hook and the entry point holds no rule yet, so nothing in the target repo's session is guarded by it (ADR 0019). The limits in this guide are still held by the gate and by instruction.
-
-When hooks are registered, they act only while an audit is active: a file named `.seatrial-audit-active.json` in the audit directory, which must be the project root or a directory directly inside it. The orchestrator is meant to write it at Stage 0 and does not yet. You delete it by hand when the engagement ends; while it exists the hooks refuse to let the agent remove it. `node .claude/skills/production-audit/scripts/hooks/hook.mjs stats <audit-dir>` prints what the hooks cost that audit: invocations, denials, prompts and time. The records it reads sit in `<audit-dir>/hook-friction/`, one small file per tool call.
-
 In the **target** repo, make sure audit artifacts can't be committed: seatrial's own `.gitignore` lines are the model (`*report*.json`, `*report*.md`, the audit dir). The report names real findings about a live app — treat it like a pentest report.
 
 ## 2. Session setup
