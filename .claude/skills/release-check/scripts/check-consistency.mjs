@@ -324,6 +324,38 @@ for (const f of suiteFiles) {
   if (!ciSteps.has(p)) fail(`${p} is a suite that .github/workflows/tests.yml does not run — add a "run: node ${p}" step`);
 }
 
+// ---- 14. the mutation check runs in CI, and its record and the README agree ----
+// mutate-gate.mjs is what tests "weakening the harness flips a test". It is not
+// a suite by name, so section 13 does not see it. Its --list mode runs nothing:
+// it finds the mutants in the two gate files and checks that every entry in
+// mutation-survivors.json still names one. The README's figures are the mutant
+// count, its split into the two units, the record's length and the difference;
+// the sweep in CI is what shows the record is the survivor list.
+const sweepTool = 'skills/production-audit/scripts/mutate-gate.mjs';
+if (!existsSync(join(ROOT, sweepTool))) anchorFail(sweepTool);
+if (!ciSteps.has(sweepTool)) fail(`${sweepTool} is the mutation check and .github/workflows/tests.yml does not run it — add a "run: node ${sweepTool}" step`);
+const listed = spawnSync(process.execPath, [join(ROOT, sweepTool), '--list'], { cwd: ROOT, encoding: 'utf8' });
+const mutantCount = Number((String(listed.stdout).match(/^(\d+) mutants \(/m) || [])[1]);
+const orphaned = String(listed.stdout).split('\n').filter((x) => x.includes('RECORD WITHOUT A MUTANT'));
+for (const l of orphaned) fail(`mutation-survivors.json: ${l.trim()} — the recorded line changed or is gone`);
+if (!orphaned.length && (listed.status !== 0 || !mutantCount)) {
+  fail(`mutate-gate.mjs --list could not read the gate files or the survivor record: ${String(listed.stderr).split('\n')[0] || `exit ${listed.status}`}`);
+}
+if (listed.status === 0 && mutantCount) {
+  const recorded = JSON.parse(read(join(PA, 'scripts', 'mutation-survivors.json'))).survivors.length;
+  const removals = readmeSrc.match(/makes (\d+) single removals/);
+  const flips = readmeSrc.match(/(\d+) flip a test and (\d+) flip nothing/);
+  if (!removals || !flips) anchorFail('"makes N single removals … K flip a test and S flip nothing" in README.md');
+  if (Number(removals[1]) !== mutantCount) fail(`README says ${removals[1]} single removals; mutate-gate.mjs finds ${mutantCount} mutants`);
+  const perFile = [...(String(listed.stdout).match(/^\d+ mutants \((.*)\)$/m) || ['', ''])[1].matchAll(/(\d+) functions, (\d+) sites/g)];
+  const functionCount = perFile.reduce((n, m) => n + Number(m[1]), 0), siteCount = perFile.reduce((n, m) => n + Number(m[2]), 0);
+  const units = readmeSrc.match(/\((\d+)\s+whole\s+check\s+functions,\s+(\d+)\s+failure\s+sites\)/);
+  if (!units || functionCount + siteCount !== mutantCount) anchorFail('"(N whole check functions, M failure sites)" in README.md, or the per-file counts in mutate-gate.mjs --list');
+  if (Number(units[1]) !== functionCount || Number(units[2]) !== siteCount) fail(`README says ${units[1]} whole check functions and ${units[2]} failure sites; mutate-gate.mjs finds ${functionCount} and ${siteCount}`);
+  if (Number(flips[2]) !== recorded) fail(`README says ${flips[2]} removals flip nothing; mutation-survivors.json records ${recorded}`);
+  if (Number(flips[1]) !== mutantCount - recorded) fail(`README says ${flips[1]} removals flip a test; mutants minus recorded survivors is ${mutantCount - recorded}`);
+}
+
 // ---- report ------------------------------------------------------------------
 const line = '─'.repeat(70);
 console.log(line);

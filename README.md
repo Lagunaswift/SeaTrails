@@ -69,7 +69,13 @@ wrong category: a code-audit IDOR hidden under category "analytics"
 chain component references a DROPPED (refuted) finding FAILS
 ```
 
-Weakening the harness flips a test.
+Weakening the harness is meant to flip a test, and CI measures where it does.
+`mutate-gate.mjs` makes 242 single removals from the gate
+(17 whole check functions, 225 failure sites) and runs the suites against each:
+124 flip a test and 118 flip nothing. Each of the 118 is recorded with a reason
+in `mutation-survivors.json` and is a case still to be written. CI fails on a
+survivor that is not recorded, and on a recorded one that a case has since
+locked.
 
 ## What's in here
 

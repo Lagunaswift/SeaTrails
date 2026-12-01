@@ -1,5 +1,8 @@
 # The harness's adversarial suite and the repo consistency check, on every push
-# and PR. "Weakening the harness flips a test" is only true if the tests run.
+# and PR. "Weakening the harness flips a test" is only true if the tests run,
+# and only as far as the mutation job shows: it removes each refusal from the
+# gate in turn and fails on a removal that flips nothing and is not recorded.
+# It is a separate job so the suites report without waiting for it.
 name: tests
 on:
   push:
@@ -20,5 +23,16 @@ jobs:
         run: node skills/production-audit/scripts/test-observation.mjs
       - name: Benchmark corpus and scorer (not detector accuracy)
         run: node skills/production-audit/scripts/test-benchmark.mjs
+      - name: Mutation check, checked on scratch gates
+        run: node skills/production-audit/scripts/test-mutate.mjs
       - name: Repo consistency check (registration-point drift)
         run: node .claude/skills/release-check/scripts/check-consistency.mjs
+  mutation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Mutation check (each refusal removed in turn; fails on an unrecorded survivor)
+        run: node skills/production-audit/scripts/mutate-gate.mjs
