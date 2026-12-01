@@ -151,7 +151,8 @@ code-audit  ──┬── Pass 1 Security      ── lens: saas-production-se
                              a reader trusts are computed from data and cannot diverge. Leads with the
                              GATING SET (verified crit/high) not the raw total; collapses re-narrated
                              attack chains into their root-cause finding so the tier counts DISTINCT
-                             defects, not findings.
+                             defects, not findings. With --verify it renders again and compares the
+                             bytes with the delivered report.md, writing nothing.
 
  stack-adaptation.md    →  Stage 0 stack profile + cross-stack translation (Firestore↔SQL, adds SQLi
                            on SQL stacks, etc.) + DATA-CLASS detection (special-category/financial/
