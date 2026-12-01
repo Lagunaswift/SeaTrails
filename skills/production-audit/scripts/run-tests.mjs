@@ -1065,7 +1065,7 @@ cases.push(
   },
   {
     name: 'verify: report.json edited after the render into one the gate rejects cannot verify FAILS',
-    expect: 'pass', verify: { change: editJson((r) => { r.reconciliation.raw = 2; }), exit: 1, says: ['the gate fails on the snapshot', 'reconciliation'] }, ...single(),
+    expect: 'pass', verify: { change: editJson((r) => { r.reconciliation.raw = 2; }), exit: 1, says: ['the gate fails on the snapshot', 'reconciliation: stated raw=2 but actual raw=1'] }, ...single(),
   },
 );
 
