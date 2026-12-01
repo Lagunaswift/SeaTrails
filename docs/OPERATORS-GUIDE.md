@@ -118,6 +118,8 @@ The failure messages name the invariant. The common ones:
 | category not plausible for lens | mis-binned finding | file it under a category the lens owns (see `LENS_CATEGORIES`) |
 | chain references dropped/merged id | chain built pre-reconciliation | re-synthesise (refute-orphan) or rewrite to the survivor id (merge-orphan) — the message says which |
 | compliance duty | regulated `data_classes` with no compliance coverage | run the soc2-compliance duty pass, or record a `category: compliance` finding |
+| data-classes: no … search is cited, or is not the pinned search | under assurance version 2, `data_classes` holds no regulated class and the six regulated-field searches are not all cited in their pinned form | record each search in `stack-adaptation.md` with `observe.mjs`, exactly as listed there, and cite the ids in `stack_profile.data_class_searches` |
+| data-classes: … found N match(es) | a regulated-field search matched, and `data_classes` declares no regulated class | read the matches. A field of that class: declare the class and run the duty pass. A file with no code or data in it: restart capture with it excluded for a stated reason. Never drop the search |
 | coverage | files examined < total without `scope.partial` | declare the partial honestly, and name the gap in "what could not be assessed" |
 | coverage matrix | a run lens has no matrix row, `areas_total` missing, or a row names a lens that never ran | state each run lens's per-area coverage; deferred lenses get empty rows, never-selected lenses get none |
 | slop prose | a banned phrase in the deliverable | rewrite the sentence; the message quotes the match |
@@ -126,7 +128,7 @@ The one thing never to do: weaken the check that fired. In this repo that flips 
 
 ## 6. What a good run looks like
 
-- Stack profile recorded, `data_classes` honestly populated.
+- Stack profile recorded, `data_classes` honestly populated. Under assurance version 2 a list with no regulated class cites the six regulated-field searches, each holding.
 - Scope states which lenses ran, which were deferred, which were excluded as not-applicable and why. Nothing padded: a static site doesn't get a scaling pass to look thorough.
 - Ledger grows during Stage 2, monotonically; nothing edited in place.
 - Every critical/high carries a verdict with quoted evidence; some findings got dropped (an audit that drops nothing verified nothing).
