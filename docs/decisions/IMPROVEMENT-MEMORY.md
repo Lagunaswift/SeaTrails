@@ -206,6 +206,22 @@ ADR 0001 (skills run the audit, scripts gate it) and ADR 0002 (a zero-dependency
 - Observed: not recorded for audit runs.
 - Evaluated on: the three `compliance duty:` cases.
 
+**A2. An undeclared regulated class backed by a replayed search (G1)**
+- When: 2026-12-01, branch `hooks-audit-run`, at `59d1376`, written before any change to the gate, `observation.mjs`, a suite or a reference. Read first: ADR 0010, ADR 0017, `observation-contract.md`, `stack-adaptation.md`, `observation.mjs`, `checkComplianceDuty` and `test-observation.mjs`.
+- Why: A1's stated limit. A report that leaves `stack_profile.data_classes` empty, or fills it with a class the rule does not call regulated (`personal`, `account-identifiers`), never triggers the compliance duty, whatever the code holds. The hooks audit's third revision proposes G1: an empty `data_classes` cites a `static-search` observation with `expect: absent` over a fixed list of regulated-field patterns, under `assurance_version: 2`.
+- Found by measuring, before the change:
+  - The table in `stack-adaptation.md` names the signals for each regulated class. Joined into one pattern, with short tokens bounded, they run to 384 characters; a search pattern is capped at 300 (`observation.mjs`, `LIMITS.pattern`). The list is split by the table's six regulated rows, one search each: health 105 characters, other special categories 88, children 77, financial 60, government id 52, location 18.
+  - Eight of the table's signals are ordinary identifiers in code that holds no such data, and are left out or written as the compound field name: `health` (health checks), `cycle` (lifecycle), `age` (page, message, storage), `orientation` (screen orientation), `union` (type and SQL unions), `balance` (load balancers), `transaction` (database transactions), and `card`/`pan` (layout cards; span, company) written as `card.?number`.
+  - The six searches over this repository's 528 tracked files: health 78 matches in 30 files, other special categories 10 in 8, children 13 in 9, financial 4 in 3, government id 3 in 3, location 2 in 2. This repository is an audit suite whose prose names these fields; it is the only corpus here, and no application repository was measured. `symptom` alone matches 43 lines, all of them debugging prose.
+  - Every report under `assurance_version: 2` in the suites is built by `test-observation.mjs` and carries no `stack_profile`. The base branch's copy of that suite runs against the head's gate in `check-diff.mjs` (B1).
+- Expected, stated before the change:
+  - The rule applies under `assurance_version: 2` when `stack_profile` declares `data_classes` and no entry matches `REGULATED_CLASS_RE`. The report then lists, in `stack_profile.data_class_searches`, one search for each of the six patterns pinned in `audit-check.mjs`: that exact pattern, flags `i`, no `include`, `expect: absent`, holding on replay. A cited observation is accounted for like any other, with subject `data-classes`. A legacy report that names the field fails as an observation-backed claim.
+  - The failing check first: in `test-observation.mjs`, a repository with a `dateOfBirth` field and a report with `data_classes: []` that cites no search. On the unchanged gate it passes. After the change it fails, naming the missing searches. The nearest pass: a repository with no such field, `data_classes: []`, the six searches cited.
+  - Each bypass fails: a cited observation that is not a search, one with `expect: present`, a pattern with one entry removed, an `include` that narrows the scan, a search that matched, a group left out, and `data_classes: ["personal"]` over the date-of-birth field. A matched search is answered by declaring the class, which brings the compliance duty, or by restarting capture with the file excluded for a stated reason; exclusions are printed in the report.
+  - Every existing case passes unchanged, and `check-diff.mjs --base 59d1376` ends "every rule holds": no existing v2 report declares `data_classes`. A v2 report that declares none draws a warning and no failure.
+  - The new refusals are killed by the sweep on the day they land, and the README's mutant figures move with them.
+- Limits stated before the change: the gate checks that the searches ran, not what the matches mean, and a documentation file that names a field fails the search like a schema does. A field named outside the list (`birthday`, `nhsNumber`) passes. A file excluded from capture is not searched. A report that leaves `data_classes` out is not judged (B1). Once one regulated class is declared, the other classes are not searched for.
+
 ### P08. A partial audit that looks complete
 
 **A1. Coverage as a hard gate**
@@ -806,6 +822,9 @@ Some limits leave no trace in the final artefacts: the ledger edited before the 
 | The allow checked in `observe.mjs` alone | P15 | `observe()` is exported, and a caller that imports `observation.mjs` would run probes with no allow. The check sits in the function that runs them | P15 A7 |
 | The allow written into the observation record | P15 | The gate could not verify it, and the record would carry an operator's path into the evidence and the exported bundle. It is printed for the transcript | P15 A7 |
 | Setting the allow in the CI `diff` job | P09 | That writes an operator's allow into CI for every later pull request. Left to the maintainer, with the one-time `Case-change: test-observation.mjs` as the other choice (handover follow-up 41) | P15 A7 |
+| G2: a report without the website profile cites a search over route and template patterns | P08 | Two reasons, measured at `59d1376`. Its trigger is a missing field, and every v2 report in the base branch's `test-observation.mjs` lacks it, so B1 would fail on the base suite. And a fixed route and template list matches repositories that are not websites: one written for the measurement matched 17 lines in 7 files of this repository and 1 route line, in the design skills' data and the observation fixtures. Choosing the list would be a guess with no corpus here to test it | P07 A2 |
+| G1 applied when `data_classes` is absent | P07 | Every v2 report in the base branch's `test-observation.mjs` omits `stack_profile`, so B1 would fail. A v2 report that omits it draws a warning | P07 A2 |
+| One search over the whole regulated-field list | P07 | 384 characters against the 300 a search pattern may hold. Split by the six regulated rows of `stack-adaptation.md` | P07 A2 |
 
 ## Watch list
 
