@@ -156,12 +156,12 @@ function parseArgs(argv) {
     out.ledger = join(positional, 'raw-findings.jsonl');
     out.report = join(positional, 'report.json');
   }
-  if (!out.ledger || !out.report) throw new Error('supply an audit directory or both --ledger and --report');
+  if (!out.ledger || !out.report) throw new Error('no audit folder was given. Say which folder holds the audit, for example: node audit-check.mjs audit/ --repo .');
   return out;
 }
 
 function readLedger(path) {
-  if (!existsSync(path)) { fail(`ledger not found: ${path}`); return []; }
+  if (!existsSync(path)) { fail(`ledger not found: ${path}. This is the audit's list of raw findings (raw-findings.jsonl). Check the audit folder name`); return []; }
   const lines = readFileSync(path, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
   const out = [];
   lines.forEach((line, i) => {
@@ -172,7 +172,7 @@ function readLedger(path) {
 }
 
 function readReport(path) {
-  if (!existsSync(path)) { fail(`report not found: ${path}`); return null; }
+  if (!existsSync(path)) { fail(`report not found: ${path}. This is the audit's report.json. Check the audit folder name, or finish the audit first`); return null; }
   let parsed;
   try { parsed = JSON.parse(readFileSync(path, 'utf8')); }
   catch (e) { fail(`report.json: not valid JSON (${e.message})`); return null; }
@@ -913,7 +913,7 @@ try { args = parseArgs(process.argv); }
 catch (e) {
   const message = `input: ${e.message}`;
   if (process.argv.includes('--json')) console.log(JSON.stringify({ format_version: 1, ok: false, exit_code: 2, failures: [message], warnings: [] }));
-  else console.error(`${message}\nusage: node audit-check.mjs <audit-dir> | --ledger <f.jsonl> --report <f.json> [--repo <path>] [--json]`);
+  else console.error(`${message}\nNothing was checked. Usage: node audit-check.mjs <audit-dir> | --ledger <f.jsonl> --report <f.json> [--repo <path>] [--json]`);
   process.exit(2);
 }
 

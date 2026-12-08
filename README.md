@@ -6,17 +6,49 @@
 
 <h1 align="center">seatrial</h1>
 
-An audit skill set for codebases, built on Claude skills.
+An audit tool for the code behind your game or website, built on Claude skills.
 
-You build something fast, often with AI. It works, and you have no idea whether
-it survives users or someone poking at it. seatrial runs a codebase through
-audit lenses (security, privacy, scaling, compliance, accessibility,
-AI-specific risks, code quality, dependencies, infrastructure, and more), each
-reading for one kind of problem. An
-orchestrator collates, de-duplicates, and ranks the findings.
+seatrial (also called SeaTrails) is a set of instructions that lets Claude Code review a project's code for problems that hurt real users: security holes, privacy mistakes, things that break when many people use them, slow pages, accessibility gaps and more. It writes a report of findings, ranked by how much damage they could do. It reviews and reports. It does not change your code and it does not promise that your project is "safe".
 
-It produces a report; you decide what to fix. It won't change your code or claim
-you're "safe". A clean pass means these lenses didn't fire, nothing more.
+**Core or optional?** Optional. Your first game does not need it. It is most useful once your game has a website, online accounts, a server, payments or other things that real people's data passes through.
+
+## What you need
+
+- Claude Code, installed and logged in. (The audit also works with Codex.)
+- Node.js 16 or newer. The checking scripts use no extra libraries.
+- The project you want audited, on your computer.
+- Time and plan allowance: a full audit reads a lot of your code and can use a large share of a Claude session. You can run it in stages (see the operator's guide).
+
+## Your first steps
+
+1. **Copy the audit skills into the project you want audited.**
+   Run this from this folder (change the path to your project):
+   `cp -R skills/. /path/to/your-project/.claude/skills/`
+   What happens: about 34 skill folders are copied into `.claude/skills` inside your project. Nothing else in your project changes. No AI is used and it costs nothing.
+   Undo: delete the skill folders you copied from `.claude/skills`.
+
+2. **Keep the report out of version history.**
+   In your project's `.gitignore` add the lines `audit/` and `*report*.md` and `*report*.json`.
+   What happens: the report lists real weaknesses in your project, so it should not be committed or shared by accident. Nothing else changes.
+   Undo: remove those lines.
+
+3. **Ask Claude Code to run the audit.**
+   In your project folder, create a folder called `audit`, then tell Claude Code: `Run a full production audit of this repo.`
+   What happens: Claude reads your code and writes its working notes and the report into the `audit` folder. It uses your Claude plan (or costs money if you log in with an API key). The code it reads is sent to Claude, as in any Claude Code session. It may start several helper agents at once, which uses more of your allowance. Claude Code asks before it changes files unless you have switched that off, and the audit does not need to change your code.
+   Undo: delete the `audit` folder. Nothing else was changed.
+
+4. **Check the report before you trust it.**
+   Run: `node .claude/skills/production-audit/scripts/audit-check.mjs audit/ --repo .`
+   What happens: a script checks that the audit did not hide or downgrade problems, and that every file and line it names really exists. It only reads. It uses no AI and costs nothing. If it fails, it says which rule failed; ask Claude to fix the audit, not to loosen the check.
+
+5. **Read the report and decide what to fix.**
+   You decide what to fix, and in what order. A clean report only means these checks did not find a problem. It does not mean the project is safe.
+
+More detail on running a full audit, staging it over several sessions and fixing a failed check: [the operator's guide](docs/OPERATORS-GUIDE.md).
+
+## For developers and AI agents
+
+Everything below is reference for people building on or extending the audit.
 
 ## The integrity harness
 
